@@ -127,7 +127,7 @@ func TestXrayLoopback(t *testing.T) {
 	content, _ := io.ReadAll(res.Body)
 	_ = res.Body.Close()
 	for _, method := range []string{"GET", "HEAD"} {
-		if ms, why := httpSample(ctx, c, method, httpTarget.URL); ms == nil {
+		if ms, why := httpSample(ctx, &c, method, httpTarget.URL); ms == nil {
 			t.Fatalf("real Xray %s probe: %s", method, why)
 		}
 	}
