@@ -11,6 +11,14 @@
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
     </activity>
+    <activity android:name=".TileConnectActivity" android:exported="false" android:excludeFromRecents="true"
+      android:theme="@android:style/Theme.Material.NoActionBar" />
+    <service android:name=".OrbitTileService" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+      android:exported="true" android:label="@string/orbit_tile_name" android:icon="@drawable/orbit_tile_off">
+      <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+      <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="true" />
+      <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
+    </service>
     <service android:name=".OrbitVpnService" android:permission="android.permission.BIND_VPN_SERVICE" android:foregroundServiceType="specialUse" android:exported="true">
       <intent-filter><action android:name="android.net.VpnService" /></intent-filter>
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-initiated persistent encrypted VPN tunnel" />

@@ -1,6 +1,10 @@
 package com.orbitvpn.client
 
 import android.app.Activity
+import android.app.StatusBarManager
+import android.content.ComponentName
+import android.graphics.drawable.Icon
+import android.os.Build
 import android.content.Intent
 import android.net.VpnService
 import io.flutter.embedding.android.FlutterActivity
@@ -18,6 +22,22 @@ class MainActivity : FlutterActivity() {
     private fun handle(call:MethodCall,result:MethodChannel.Result) {
         val text=(call.arguments as? String)?:"{}"
         when(call.method) {
+            "addTile" -> {
+                if (Build.VERSION.SDK_INT < 33) { result.success("\"manual\""); return }
+                try {
+                    getSystemService(StatusBarManager::class.java).requestAddTileService(
+                        ComponentName(this, OrbitTileService::class.java), getString(R.string.orbit_tile_name),
+                        Icon.createWithResource(this, R.drawable.orbit_tile_off), mainExecutor
+                    ) { code ->
+                        result.success(when (code) {
+                            StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "\"added\""
+                            StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "\"exists\""
+                            StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> "\"cancelled\""
+                            else -> "\"manual\""
+                        })
+                    }
+                } catch (_: Exception) { result.success("\"manual\"") }
+            }
             "connect" -> {
                 if(permission!=null){result.error("busy","Запрос VPN уже открыт",null);return}
                 try {

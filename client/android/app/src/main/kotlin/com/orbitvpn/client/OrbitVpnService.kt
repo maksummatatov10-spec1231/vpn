@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 class OrbitVpnService : VpnService() {
     private var device:ParcelFileDescriptor?=null
-    data class State(val active:String="",val since:Long=0,val message:String="") {
+    data class State(val active:String="",val since:Long=0,val message:String="",val label:String="") {
         fun json()=JSONObject().put("installed",true).put("active",active).put("mode",if(active.isEmpty())"" else "tun")
             .put("systemProxy",false).put("since",since).put("message",message)
     }
@@ -29,14 +29,16 @@ class OrbitVpnService : VpnService() {
         @Volatile internal var snapshot=State();private set
         private val pending=AtomicReference<Start?>()
         private val stopping=AtomicReference<CompletableFuture<JSONObject>?>()
+        val changing: Boolean get() = pending.get() != null || stopping.get() != null
         fun connect(c:Context,cfg:JSONObject):CompletableFuture<JSONObject> {
             val promise=CompletableFuture<JSONObject>()
             val req=Start(cfg,promise)
-            if(prepare(c)!=null || !pending.compareAndSet(null,req)) {
+            if(prepare(c)!=null || snapshot.active.isNotEmpty() || !pending.compareAndSet(null,req)) {
                 promise.completeExceptionally(IllegalStateException("Нет разрешения VPN или подключение уже идёт"));return promise
             }
             try { c.startForegroundService(Intent(c,OrbitVpnService::class.java).setAction(START)) }
             catch(t:Exception) {pending.compareAndSet(req,null);promise.completeExceptionally(t)}
+            OrbitTileService.refresh(c)
             return promise
         }
         fun disconnect(c:Context):CompletableFuture<JSONObject> {
@@ -44,6 +46,7 @@ class OrbitVpnService : VpnService() {
             if(snapshot.active.isEmpty()&&pending.get()==null){result.complete(snapshot.json());return result}
             if(!stopping.compareAndSet(null,result)){result.completeExceptionally(IllegalStateException("Отключение уже идёт"));return result}
             try {c.startService(Intent(c,OrbitVpnService::class.java).setAction(STOP))}catch(t:Exception){stopping.compareAndSet(result,null);result.completeExceptionally(t)}
+            OrbitTileService.refresh(c)
             return result
         }
     }
@@ -52,7 +55,7 @@ class OrbitVpnService : VpnService() {
             START -> {
                 val request=pending.get()
                 if(request==null){stopSelf(startId);return Service.START_NOT_STICKY}
-                try { foreground(false) } catch(t:Exception){pending.compareAndSet(request,null);request.promise.completeExceptionally(t);stopSelf(startId);return Service.START_NOT_STICKY}
+                try { foreground(false) } catch(t:Exception){pending.compareAndSet(request,null);request.promise.completeExceptionally(t);OrbitTileService.refresh(this);stopSelf(startId);return Service.START_NOT_STICKY}
                 AndroidCore.vpnJobs.execute {
                     try {
                         if(device!=null)error("Сначала отключите текущее соединение")
@@ -67,18 +70,18 @@ class OrbitVpnService : VpnService() {
                         device=tunnel
                         val config=AndroidCore.prepareConfig(request.config.getJSONObject("config"),request.config.optBoolean("routing",true),tunnel.fd,assets.absolutePath)
                         AndroidCore.start(this,config,::protect)
-                        snapshot=State(id,System.currentTimeMillis())
+                        snapshot=State(id,System.currentTimeMillis(),label=request.config.optString("name").filterNot(Char::isISOControl).trim().take(36))
                         getSystemService(NotificationManager::class.java).notify(42,notification(true))
                         request.promise.complete(JSONObject().put("status",snapshot.json()))
                     } catch(t:Exception){
                         shutdown("Не удалось запустить VPN")
                         request.promise.completeExceptionally(t)
                         stopSelf(startId)
-                    } finally {pending.compareAndSet(request,null)}
+                    } finally {pending.compareAndSet(request,null);OrbitTileService.refresh(this)}
                 }
             }
             STOP -> AndroidCore.vpnJobs.execute {
-                shutdown();stopping.getAndSet(null)?.complete(snapshot.json());stopSelf(startId)
+                shutdown();stopping.getAndSet(null)?.complete(snapshot.json());OrbitTileService.refresh(this);stopSelf(startId)
             }
             else -> stopSelf(startId)
         }
@@ -101,6 +104,7 @@ class OrbitVpnService : VpnService() {
         if(device!=null){AndroidCore.stop();runCatching{device?.close()};device=null}
         snapshot=State(message=message)
         stopForeground(STOP_FOREGROUND_REMOVE)
+        OrbitTileService.refresh(this)
     }
     override fun onRevoke() {AndroidCore.vpnJobs.execute {shutdown("Разрешение VPN отозвано");stopSelf()}}
     override fun onDestroy() {AndroidCore.vpnJobs.execute {if(device!=null)shutdown()};super.onDestroy()}

@@ -30,3 +30,26 @@ p = Path('client/build/emulator/OrbitVPN-Pixel6.png').read_bytes()
 assert p[:8] == b'\x89PNG\r\n\x1a\n' and len(p) > 15000
 assert unpack('>II', p[16:24]) == (780, 1688)
 PY
+
+tile='com.orbitvpn.client/.OrbitTileService'
+adb shell cmd statusbar add-tile "$tile"
+for attempt in {1..10}; do
+  tiles=$(adb shell settings get secure sysui_qs_tiles)
+  if [[ "$tiles" == *OrbitTileService* ]]; then break; fi
+  sleep 1
+done
+[[ "$tiles" == *OrbitTileService* ]]
+# Move the added tile to the first page on the clean test device.
+original=${tiles//,custom($tile)/}
+original=${original#custom($tile),}
+adb shell "settings put secure sysui_qs_tiles 'custom($tile),$original'"
+adb shell input keyevent 3
+adb shell cmd statusbar expand-settings
+sleep 2
+adb exec-out screencap -p > client/build/emulator/OrbitVPN-QuickSettings.png
+adb shell cmd statusbar click-tile "$tile"
+for attempt in {1..12}; do
+  if adb shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | grep -q 'com.orbitvpn.client/.MainActivity'; then break; fi
+  sleep 1
+done
+adb shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | grep 'com.orbitvpn.client/.MainActivity'

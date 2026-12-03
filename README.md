@@ -17,6 +17,10 @@ Use the **OrbitVPN-Windows-x64** artifact from the [Flutter Windows workflow](..
 
 Get the `OrbitVPN-Android` artifact from the [Flutter Android workflow](../../actions/workflows/android.yml). The sideloadable APK targets arm64 phones and x86_64 emulators and requires Android 8.0 or newer. Allow Android's VPN consent dialog to use the Xray TUN. The active tunnel runs in a foreground service; leaving the app does not stop it, and the service can be stopped in the app or from its notification when notifications are allowed. App management and direct probes are excluded from its own tunnel. Proxy HEAD checks use a temporary native instance and are available before connecting. Windows system Proxy and OpenVPN are not included in the Android APK. iOS and per-app routing are not implemented.
 
+### Android Quick Settings tile
+
+From **Settings → Add tile to Quick Settings** on Android 13 or later, accept the system prompt. You can also add **Orbit VPN** manually from the Quick Settings edit screen. The tile toggles the last selected profile and shows its name when connected. It does not run a fresh catalog scan; select a profile in the app first and grant Android's VPN permission if prompted. Android chooses the active tile color.
+
 ## Visual and performance checks
 
 The Windows workflow publishes PNGs captured by Flutter at desktop (1320 × 820) and phone (390 × 844) sizes. A separate test loads 900 synthetic profiles, checks that only nearby rows are built, and tests auto selection across both groups. The Android workflow also installs the release APK and captures a Pixel 6 emulator if available. These checks do not claim a refresh rate on end-user hardware.

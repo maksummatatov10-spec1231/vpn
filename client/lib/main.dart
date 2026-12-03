@@ -63,7 +63,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   final scan = ValueNotifier<({String label, int done, int total})?>(null);
   ScanTicket? scanTicket;
   Timer? saveTimer, scanPaint;
-  bool dirty = false, polling = false;
+  bool dirty = false, polling = false, foreground = true;
   List<({Json group, Json? server})>? visibleCache;
   final tray = OrbitTray();
   bool trayProfilesDirty=true;
@@ -99,6 +99,22 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     scan.dispose(); search.dispose(); tray.dispose(); WidgetsBinding.instance.removeObserver(this); super.dispose();
   }
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    foreground = state == AppLifecycleState.resumed;
+    if (widget.mobile && !foreground) flushSave();
+    if (widget.mobile && foreground) unawaited(refreshStatus());
+  }
+  Future<void> refreshStatus() async {
+    final backend=engine;
+    if (!mounted || backend==null || busy || exiting || polling || loading) return;
+    polling = true;
+    try {
+      final next=await backend.call('status') as Json;
+      if (mounted && !busy && !mapEquals(status,next)) {setState(() => status=next);updateTray();}
+    } catch (_) { /* Preserve the last reported status. */ }
+    finally {polling=false;}
+  }
+  @override
   Future<AppExitResponse> didRequestAppExit() async {
     if (exiting) return AppExitResponse.exit;
     exiting = true;
@@ -125,20 +141,15 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         if (widget.mobile) { if(mode!='auto' && mode!='tun') mode='auto'; if(pingMode=='get') pingMode='head'; }
         widget.theme(theme);
       }
-      poll = Timer.periodic(const Duration(seconds: 1), (_) async {
-        if (!mounted || busy || exiting || polling || !connected) return;
-        polling = true;
-        try { final s = await engine!.call('status') as Json;
-          if (mounted && !busy && !mapEquals(status,s)) {setState(() => status=s); updateTray();}
-        } catch (_) { /* Preserve the last reported status. */ }
-        finally {polling=false;}
+      poll = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (widget.mobile ? foreground : connected) unawaited(refreshStatus());
       });
       tray.listen(onTray);
       updateTray();
     } catch (e) { startupError = clean(e); }
     if (!mounted) return;
     setState(() => loading = false);
-    if (startupError == null && autoConnect && (current != null || (autoSelect && all.isNotEmpty)) && (status['installed'] == true || current?['protocol'] == 'openvpn')) {
+    if (startupError == null && !connected && autoConnect && (current != null || (autoSelect && all.isNotEmpty)) && (status['installed'] == true || current?['protocol'] == 'openvpn')) {
       unawaited(toggle());
     }
   }
@@ -376,7 +387,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       if (server['protocol']!='openvpn' && status['installed']!=true && !await ensureCore()) return;
       if (!mounted) return;
       final key=server['id'] as String;
-      final result=await engine!.call('connect',{'id':key,'config':server['config'],'routing':groupFor(key)?['routing'] != false,'mode':mode}) as Json;
+      final result=await engine!.call('connect',{'id':key,if(widget.mobile) 'name':server['name'],'config':server['config'],'routing':groupFor(key)?['routing'] != false,'mode':mode}) as Json;
       if (mounted) change(() { selected=key; status=result['status'] as Json; },structural:false);
     } catch (e) { notice(clean(e)); }
     finally { if(ticket!=null && scanTicket==ticket) scanTicket=null; if (mounted) {scan.value=null;setState(() => busy=false);} }
@@ -569,6 +580,21 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   Widget choice(String label,String subtitle,String value,Map<String,String> options,ValueChanged<String> onChanged) => ListTile(
     title:Text(label),subtitle:Text(subtitle),trailing:DropdownButton<String>(value:value,items:[for(final e in options.entries) DropdownMenuItem(value:e.key,child:Text(e.value))],onChanged:(s){if(s!=null) onChanged(s);}),
   );
+  Future<void> addQuickTile() async {
+    try {
+      final result=await engine!.call('addTile');
+      if (!mounted) return;
+      if (result=='added' || result=='exists') {
+        notice(result=='added'?'Плитка Orbit VPN добавлена.':'Плитка Orbit VPN уже добавлена.');
+      } else if (result!='cancelled') {
+        await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
+          title:const Text('Плитка Orbit VPN'),
+          content:const Text('Полностью откройте шторку Android, нажмите «Изменить» (карандаш) и перетащите Orbit VPN в активные плитки.'),
+          actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Понятно'))],
+        ));
+      }
+    } catch(e) {notice(clean(e));}
+  }
   Widget settingsPage() => SingleChildScrollView(padding:const EdgeInsets.all(24),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
     heading('Настройки','Интерфейс, подключение, подписки и способы проверки.'),const SizedBox(height:21),
     caption('ИНТЕРФЕЙС'),const SizedBox(height:8),
@@ -577,6 +603,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     panel(Column(children:[choice('Режим',widget.mobile?'Android использует системный VpnService.':'Авто выбирает Proxy или OpenVPN. TUN и OpenVPN требуют прав администратора.',mode,{'auto':'Авто',if(!widget.mobile)'proxy':'Proxy','tun':'TUN · Xray',if(!widget.mobile)'openvpn':'OpenVPN'},(s)=>change(()=>mode=s)),const Divider(height:1),
       SwitchListTile(title:const Text('Автовыбор сервера'),subtitle:const Text('Три замера по всем группам. Сравнивает число ответов, задержку и разброс.'),value:autoSelect,onChanged:(s)=>change(()=>autoSelect=s)),const Divider(height:1),
       SwitchListTile(title:const Text('Подключаться при запуске'),subtitle:const Text('Только после установки или поставки Xray.'),value:autoConnect,onChanged:(s)=>change(()=>autoConnect=s)),const Divider(height:1),
+      if(widget.mobile)...[ListTile(leading:const Icon(Icons.dashboard_customize_outlined),title:const Text('Добавить плитку в шторку'),subtitle:const Text('Быстрое подключение к последнему выбранному серверу'),trailing:const Icon(Icons.add),onTap:addQuickTile),const Divider(height:1)],
       const ListTile(leading:Icon(Icons.info_outline),title:Text('Прокси для отдельных приложений'),subtitle:Text('В этой сборке недоступны. Системный Proxy не охватывает программы, которые его игнорируют.')),
     ])),const SizedBox(height:19),
     caption('ПИНГ И ПОДПИСКИ'),const SizedBox(height:8),
