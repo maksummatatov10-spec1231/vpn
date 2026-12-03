@@ -14,10 +14,10 @@ Json server(String id,String name,{String protocol='vless'}) => {'id':id,'name':
 Json group(String id,String name,List<Json> rows) => {'id':id,'name':name,'routing':true,'open':true,'servers':rows};
 
 class Fixture implements Engine {
-  Fixture(this.groups,{this.theme='light',this.automatic=false});
+  Fixture(this.groups,{this.theme='light',this.automatic=false,this.tcpFails=false});
   final List<Json> groups;
   final String theme;
-  final bool automatic;
+  final bool automatic,tcpFails;
   final List<Json> probes=[];
   String active='';
   Json get status=>{'active':active,'installed':true,'mode':active.isEmpty?'':'proxy','since':1700000000000};
@@ -32,7 +32,7 @@ class Fixture implements Engine {
         final host=body['host'] as String;
         final a=body['attempts'] as int;
         final good=host.startsWith('node-b');
-        final values=good?<int?>[41,43,42]:<int?>[10,null,154];
+        final values=tcpFails && body['method']=='tcp'?<int?>[null,null,null]:good?<int?>[41,43,42]:<int?>[10,null,154];
         return {'samples':values.take(a).toList(),'elapsed':180,'method':body['method']};
       case 'connect':active=body['id'] as String;return {'status':status};
       case 'disconnect':active='';return status;
@@ -71,9 +71,21 @@ void main() {
     addTearDown(()=>tester.binding.setSurfaceSize(null));
     final fixture=Fixture([group('b','Подписка',[server('b','Нидерланды')])]);
     await tester.pumpWidget(OrbitApp(engine:fixture));await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Проверить пинг'));await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of:find.byKey(const ValueKey('server-b')),matching:find.byTooltip('Проверить пинг')));await tester.pumpAndSettle();
     expect(find.text('42 мс'),findsOneWidget);
     expect(fixture.probes.single['attempts'],3);
+    expect(find.textContaining('TCP · 42 мс'),findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+  testWidgets('Desktop row retries via Xray HEAD when TCP fails',(tester)async{
+    await tester.binding.setSurfaceSize(const Size(1260,820));
+    addTearDown(()=>tester.binding.setSurfaceSize(null));
+    final fixture=Fixture([group('b','Подписка',[server('b','Нидерланды')])],tcpFails:true);
+    await tester.pumpWidget(OrbitApp(engine:fixture));await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of:find.byKey(const ValueKey('server-b')),matching:find.byTooltip('Проверить пинг')));await tester.pumpAndSettle();
+    expect(fixture.probes.map((p)=>p['method']),['tcp','head']);
+    expect(find.text('42 мс'),findsOneWidget);
+    expect(find.textContaining('Proxy HEAD · 42 мс'),findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
   for (final (name,size,mobile,theme) in [

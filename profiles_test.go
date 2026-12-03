@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -78,9 +79,9 @@ func TestXrayLoopback(t *testing.T) {
 	if binary == "" {
 		t.Skip("set ORBIT_TEST_XRAY to an official Xray executable")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
-	httpTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "through-xray") }))
+	httpTarget := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "through-xray") }))
 	defer httpTarget.Close()
 	l, e := net.Listen("tcp4", "127.0.0.1:0")
 	if e != nil {
@@ -112,31 +113,42 @@ func TestXrayLoopback(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	cli, exit, local, e := launchCore(ctx, binary, profile, false, "proxy")
+	// Exercise the same authenticated endpoint that the Flutter Windows app calls,
+	// with a local HTTPS origin trusted only in this test.
+	dir := t.TempDir()
+	roots := x509.NewCertPool()
+	roots.AddCert(httpTarget.Certificate())
+	engine := &tunnel{dir: dir, probeRoots: roots}
+	binaryBytes, e := os.ReadFile(binary)
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer func() { _ = cli.Process.Kill(); <-exit }()
-	via, _ := url.Parse("http://127.0.0.1:" + strconv.Itoa(local))
-	c := http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(via)}, Timeout: 5 * time.Second}
-	res, e := c.Get(httpTarget.URL)
-	if e != nil {
+	if e = os.MkdirAll(filepath.Dir(engine.binary()), 0700); e != nil {
 		t.Fatal(e)
 	}
-	defer res.Body.Close()
-	content, _ := io.ReadAll(res.Body)
-	_ = res.Body.Close()
-	for _, method := range []string{"GET", "HEAD"} {
-		if ms, why := httpSample(ctx, &c, method, httpTarget.URL); ms == nil {
-			t.Fatalf("real Xray %s probe: %s", method, why)
+	if e = os.WriteFile(engine.binary(), binaryBytes, 0700); e != nil {
+		t.Fatal(e)
+	}
+	a := &app{token: "synthetic-probe-token", host: "127.0.0.1:49273", tunnel: engine}
+	for _, method := range []string{"get", "head"} {
+		body, _ := json.Marshal(probeRequest{Config: profile.Config, Method: method, URL: httpTarget.URL, Attempts: 3})
+		r := httptest.NewRequest(http.MethodPost, "http://"+a.host+"/api/ping", strings.NewReader(string(body))).WithContext(ctx)
+		r.Header.Set("X-Orbit-Token", a.token)
+		w := httptest.NewRecorder()
+		a.handler().ServeHTTP(w, r)
+		var got probeResult
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got.Samples) != 3 || got.Method != method || got.Elapsed < 1 {
+			t.Fatalf("Xray API %s: HTTP %d %s", method, w.Code, w.Body)
 		}
-	}
-	if string(content) != "through-xray" {
-		t.Fatalf("traffic not forwarded: HTTP %d", res.StatusCode)
+		for _, sample := range got.Samples {
+			if sample == nil || *sample < 1 {
+				t.Fatalf("Xray API %s: %s", method, w.Body)
+			}
+		}
 	}
 
 	if os.PathSeparator == '\\' {
-		tunBytes, _ := json.Marshal(configForMode(profile, local, false, "tun"))
+		tunBytes, _ := json.Marshal(configForMode(profile, port, false, "tun"))
 		check := exec.CommandContext(ctx, binary, "run", "-test", "-c", "stdin:")
 		check.Stdin = strings.NewReader(string(tunBytes))
 		check.Dir = filepath.Dir(binary)

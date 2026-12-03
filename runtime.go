@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ const coreVersion = "v26.11.9"
 const releaseURL = "https://github.com/XTLS/Xray-core/releases/download/" + coreVersion + "/"
 
 type tunnel struct {
+	probeRoots    *x509.CertPool // nil uses the platform trust store
 	graceful      func()
 	mu            sync.Mutex
 	dir           string

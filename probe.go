@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -89,7 +91,7 @@ func (t *tunnel) probe(ctx context.Context, p probeRequest) (probeResult, error)
 			return result, e
 		}
 		via, _ := url.Parse("http://127.0.0.1:" + strconv.Itoa(port))
-		transport := &http.Transport{Proxy: http.ProxyURL(via), DisableKeepAlives: true, TLSHandshakeTimeout: 4 * time.Second}
+		transport := &http.Transport{Proxy: http.ProxyURL(via), DisableKeepAlives: true, TLSHandshakeTimeout: 4 * time.Second, TLSClientConfig: &tls.Config{RootCAs: t.probeRoots}}
 		closeProbe = func() { transport.CloseIdleConnections(); stopCore(cmd, done, "proxy") }
 		client := &http.Client{Transport: transport, Timeout: 4800 * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		target := dst.String()
@@ -103,7 +105,7 @@ func (t *tunnel) probe(ctx context.Context, p probeRequest) (probeResult, error)
 					target = backupProbeURL
 					return alt, ""
 				}
-				reason = why
+				reason = reason + " · резервный URL: " + why
 			}
 			return ms, reason
 		}
@@ -152,8 +154,14 @@ func httpSample(ctx context.Context, c *http.Client, method, target string) (*in
 	resp, e := c.Do(req)
 	if e != nil {
 		var ne net.Error
-		if errors.As(e, &ne) && ne.Timeout() {
-			return nil, "Proxy: тайм-аут"
+		var badCert *tls.CertificateVerificationError
+		var unknownCA x509.UnknownAuthorityError
+		var rejected x509.CertificateInvalidError
+		switch {
+		case errors.As(e, &badCert), errors.As(e, &unknownCA), errors.As(e, &rejected):
+			return nil, "Proxy: не прошла проверка TLS-сертификата тестового сайта"
+		case errors.As(e, &ne) && ne.Timeout():
+			return nil, "Proxy: тайм-аут HTTPS"
 		}
 		return nil, "Proxy: Xray не получил ответ по HTTPS"
 	}

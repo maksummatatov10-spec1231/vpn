@@ -104,12 +104,50 @@ jobs:
             Write-Host "::warning::Xray was not bundled: $msg. Use the in-app Xray installer."
           }
           Compress-Archive -Path "$release/*" -DestinationPath 'OrbitVPN-Windows-x64.zip' -Force
+      - name: Check ping against the packaged Windows helper
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $config = [System.Diagnostics.ProcessStartInfo]::new()
+          $config.FileName = (Resolve-Path 'client/build/windows/x64/runner/Release/orbit-helper.exe').Path
+          $config.UseShellExecute = $false
+          $config.RedirectStandardInput = $true
+          $config.RedirectStandardOutput = $true
+          $config.Environment['LOCALAPPDATA'] = "$env:RUNNER_TEMP/orbit-ping-test"
+          $helper = [System.Diagnostics.Process]::Start($config)
+          $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,0)
+          try {
+            $line = $helper.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(8)).GetAwaiter().GetResult()
+            if (!$line) { throw 'No packaged helper handshake' }
+            $hello = $line | ConvertFrom-Json
+            $listener.Start()
+            $port = $listener.LocalEndpoint.Port
+            $args = @{
+              Uri="$($hello.url)/api/ping"; Method='Post'; ContentType='application/json'
+              Headers=@{'X-Orbit-Token'=$hello.token}; TimeoutSec=15; NoProxy=$true
+              Body=(@{host='127.0.0.1';port=$port;method='tcp';attempts=3} | ConvertTo-Json -Compress)
+            }
+            $report = Invoke-RestMethod @args
+            if ($report.samples.Count -ne 3 -or @($report.samples | Where-Object { $_ -gt 0 }).Count -ne 3 -or $report.elapsed -lt 1) {
+              throw "Bad packaged helper ping result: $($report | ConvertTo-Json -Compress)"
+            }
+            $listener.Stop()
+            $refused = Invoke-RestMethod @args
+            if ($refused.samples.Count -ne 3 -or @($refused.samples | Where-Object { $null -ne $_ }).Count -ne 0 -or !$refused.reason) {
+              throw "Missing closed-port diagnosis: $($refused | ConvertTo-Json -Compress)"
+            }
+          } finally {
+            $listener.Stop()
+            $helper.StandardInput.Close()
+            if (!$helper.WaitForExit(4000)) { $helper.Kill($true) }
+            $helper.Dispose()
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: OrbitVPN-Windows-x64
           path: OrbitVPN-Windows-x64.zip
           if-no-files-found: error
-      - name: Test real Xray over loopback
+      - name: Test GET and HEAD over a real Xray HTTPS relay
         if: steps.bundle.outputs.core != ''
         shell: pwsh
         env:

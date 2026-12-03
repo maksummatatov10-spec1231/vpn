@@ -279,28 +279,40 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final n=metric(key);
     if (!mounted || n.value.pending || ticket?.cancelled==true) return null;
     n.value=(result:n.value.result,pending:true);
-    final selectedMethod=method??probeMethod(s,pingMode);
-    try {
-      final body=<String,dynamic>{'host':s['host'],'port':s['port'],'method':selectedMethod,'url':testUrl,'attempts':attempts,
-        if(proxyMethods.contains(selectedMethod)) 'config':s['config'], 'routing':candidate.group['routing']!=false};
+    var selectedMethod=method??probeMethod(s,pingMode);
+    if (widget.mobile && selectedMethod=='get') selectedMethod='head';
+    final started=Stopwatch()..start();
+    Future<Quality> check(String checking) async {
+      final body=<String,dynamic>{'host':s['host'],'port':s['port'],'method':checking,'url':testUrl,'attempts':attempts,
+        if(proxyMethods.contains(checking)) 'config':s['config'], 'routing':candidate.group['routing']!=false};
       final e=engine!;
       final raw=(e is Bridge ? await e.request('ping',body,cancel:ticket?.signal) : await e.call('ping',body)) as Json;
+      return Quality.read(raw);
+    }
+    try {
+      var result=await check(selectedMethod);
       if (!mounted || ticket?.cancelled==true) return null;
-      final result=Quality.read(raw);
-      n.value=(result:result,pending:false);
       if(!quiet && method==null && pingMode=='auto' && selectedMethod=='tcp' && result.successful==0 && status['installed']==true && s['protocol']!='openvpn') {
-        return measure(candidate,method:widget.mobile?'head':'get',attempts:attempts);
+        final tcp=result;
+        selectedMethod='head';
+        final proxy=await check(selectedMethod);
+        if (!mounted) return null;
+        result=Quality(samples:proxy.samples,elapsed:tcp.elapsed+proxy.elapsed,method:proxy.method,
+          reason:proxy.successful>0?'TCP не ответил; результат через Xray': '${tcp.reason.isEmpty?'TCP: нет ответа':tcp.reason} · ${proxy.reason.isEmpty?'Proxy: нет ответа':proxy.reason}');
       }
-      if (!quiet) notice(result.median==null?'${s['name']} · ${result.reason.isEmpty?'нет ответа':result.reason}':'${s['name']} · ${result.median} мс · ${result.successful}/${result.samples.length} ответов');
+      n.value=(result:result,pending:false);
+      if (!quiet) notice(result.median==null?'${s['name']} · ${result.reason.isEmpty?'нет ответа':result.reason}':'${s['name']} · ${result.label} · ${result.median} мс · ${result.successful}/${result.samples.length}');
       return result;
     } catch(e) {
       if (mounted && ticket?.cancelled!=true) {
-        n.value=(result:Quality(samples:List<int?>.filled(attempts,null),elapsed:0,method:selectedMethod,reason:clean(e)),pending:false);
-        if(!quiet) notice(clean(e));
+        final reason=clean(e);
+        n.value=(result:Quality(samples:List<int?>.filled(attempts,null),elapsed:started.elapsedMilliseconds,method:selectedMethod,reason:reason),pending:false);
+        if(!quiet) notice(reason);
       }
       return null;
     } finally { if (mounted && n.value.pending) n.value=(result:n.value.result,pending:false); }
   }
+
   Future<List<({Candidate candidate, Quality value})>> runScan(List<({Candidate candidate,String method})> jobs, ScanTicket ticket, String label, {int attempts=3}) async {
     var done=0;
     final results=<({Candidate candidate,Quality value})>[];
@@ -462,12 +474,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   List<(String,String)> groupActions(Json g) => [('add','Добавить серверы'),if(g['subscription']!=null)...[('refresh','Обновить подписку'),('copy','Копировать URL')],('rename','Переименовать'),('agent','User-Agent группы'),('routing',g['routing']==false?'Включить маршрутизацию':'Выключить маршрутизацию'),('up','Переместить выше'),('down','Переместить ниже'),('clear','Очистить группу'),('delete','Удалить группу')];
   Widget pop(List<(String,String)> commands,ValueChanged<String> action) => PopupMenuButton<String>(padding:EdgeInsets.zero,tooltip:'Действия',onSelected:action,itemBuilder:(_)=>[for(final (id,title) in commands) PopupMenuItem(value:id,child:Text(title))]);
   Widget tag(String text,{required Color hue,Color? background}) => Container(padding:const EdgeInsets.symmetric(horizontal:9,vertical:5),decoration:BoxDecoration(color:background??hue.withValues(alpha:.13),borderRadius:BorderRadius.circular(7)),child:Text(text,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:hue,fontSize:11,fontWeight:FontWeight.w800)));
-  Widget latency(String id) => ValueListenableBuilder(valueListenable:metric(id),builder:(context,state,_) {
+  Widget latency(String id,{VoidCallback? onProbe}) => ValueListenableBuilder(valueListenable:metric(id),builder:(context,state,_) {
     final result=state.result;
     if(state.pending) return const Tooltip(message:'Идёт проверка',child:Padding(padding:EdgeInsets.all(7),child:SizedBox.square(dimension:14,child:CircularProgressIndicator(strokeWidth:2))));
-    if(result==null) return Text('—',style:TextStyle(color:secondary));
+    if(result==null) return onProbe==null ? Text('—',style:TextStyle(color:secondary)) : IconButton(tooltip:'Проверить пинг',onPressed:onProbe,icon:const Icon(Icons.speed,size:19));
     final ms=result.median;
-    return Tooltip(message:result.detail,child:tag(ms==null?'Нет ответа':'$ms мс',hue:ms==null?colors.error:dark?const Color(0xff8ae2cd):const Color(0xff117358)));
+    final badge=tag(ms==null?'Нет ответа':'$ms мс',hue:ms==null?colors.error:dark?const Color(0xff8ae2cd):const Color(0xff117358));
+    return Tooltip(message:result.detail,child:onProbe==null?badge:InkWell(onTap:onProbe,borderRadius:BorderRadius.circular(7),child:badge));
   });
   Widget serverRow(Json g,Json s) {
     final key=s['id'] as String;
@@ -477,7 +490,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       child:Container(decoration:BoxDecoration(border:Border(bottom:BorderSide(color:colors.outlineVariant.withValues(alpha:.36)),left:BorderSide(color:active?colors.primary:Colors.transparent,width:3))),padding:const EdgeInsets.fromLTRB(13,0,6,0),child:Row(children:[
         Container(width:34,height:34,decoration:BoxDecoration(color:colors.primary.withValues(alpha:.1),borderRadius:BorderRadius.circular(9)),child:Icon(active?Icons.radio_button_checked:Icons.language_rounded,size:17,color:colors.primary)),const SizedBox(width:10),
         Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[Text(s['name'] as String,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w700,fontSize:14)),const SizedBox(height:2),Text('${s['protocol']}  ·  ${s['network']}  ·  ${s['security']}'.toUpperCase(),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:10,color:secondary,letterSpacing:.5))])),
-        const SizedBox(width:5),latency(key),
+        const SizedBox(width:5),latency(key,onProbe:()=>unawaited(measure((group:g,server:s)))),
         pop([('ping','Проверить пинг'),('rename','Переименовать'),('replace','Заменить'),('up','Выше'),('down','Ниже'),if(groups.length>1) ('move','В другую группу'),('delete','Удалить')],(action)=>unawaited(serverAction(g,s,action))),
       ])),
     ));

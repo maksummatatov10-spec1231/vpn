@@ -22,7 +22,9 @@ class Bridge implements Engine {
   Bridge._(this.process, this.url, this.token);
   final Process process;
   final String url, token;
-  final HttpClient _http = HttpClient()..findProxy = (_) => 'DIRECT';
+  final HttpClient _http = HttpClient()
+    ..connectionTimeout = const Duration(seconds: 5)
+    ..findProxy = (_) => 'DIRECT';
 
   static Future<Bridge> start() async {
     if (!Platform.isWindows) {
@@ -70,7 +72,7 @@ class Bridge implements Engine {
     req.headers.set('X-Orbit-Token', token);
     req.headers.contentType = ContentType.json;
     req.write(encoded);
-    final response = await req.close().timeout(const Duration(seconds: 135), onTimeout: () {
+    final response = await req.close().timeout(Duration(seconds: path=='ping'?35:135), onTimeout: () {
       req.abort(); throw TimeoutException('Движок не ответил вовремя.');
     });
     final responseText = await response.transform(utf8.decoder).join();
