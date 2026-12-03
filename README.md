@@ -1,17 +1,25 @@
 # Orbit VPN
 
-Windows x64 client inspired by Happ. The desktop window is native Flutter/Dart. The Go helper runs transport engines and handles system integration; its API is bound to loopback and uses a per-launch random token communicated through a private pipe.
+Flutter/Dart client for Windows x64 and Android, inspired by Happ. The Windows Go helper runs transport engines and handles system integration; its API is bound to loopback and uses a per-launch random token communicated through a private pipe. Android uses a native `VpnService` and checksum-verified libXray.
 
 ## Windows build
 
 Use the **OrbitVPN-Windows-x64** artifact from the [Flutter Windows workflow](../../actions/workflows/windows.yml). Open the inner `OrbitVPN-Windows-x64.zip`, extract the entire folder, and run `orbit_vpn.exe` next to `flutter_windows.dll`, `orbit-helper.exe`, `data/` and `xray/`. The executable is unsigned. Do not run it directly from inside the ZIP.
 
-- **Auto** uses Proxy for an Xray profile and OpenVPN for a `.ovpn` profile. It does not silently fall back from an explicitly chosen TUN mode. Optional automatic server selection uses TCP latency (up to 16 profiles in the chosen group); it is separate from connecting on launch.
+- **Auto** uses Proxy for an Xray profile and OpenVPN for a `.ovpn` profile. It does not silently fall back from an explicitly chosen TUN mode. Automatic server selection measures every compatible profile across groups three times and rechecks up to eight Xray finalists through the actual proxy. Ranking prioritizes replies, then median latency, jitter and elapsed test time. It is separate from connecting on launch. Direct OpenVPN probes do not prove that its authenticated tunnel works.
 - **Proxy** configures the current Windows user's system HTTP proxy and restores it on disconnect, process exit, or next launch after a crash. It does not cover software that ignores the Windows proxy.
 - **TUN · Xray** is experimental and needs administrator rights and the bundled Wintun DLL. It does not guarantee leak protection in every Windows/network configuration; disconnect or reboot if experimenting with another VPN concurrently leaves conflicting routes.
 - **OpenVPN** needs [OpenVPN Community Edition](https://openvpn.net/community-downloads/) and its Windows driver, installed in the default Program Files directory, plus administrator rights. Import a standalone certificate-based `.ovpn` (`client`, `dev tun`, `<ca>`, `<cert>`, `<key>`). Configs with scripts, plugins, external file references or user/password prompting are not supported. This does not install OpenVPN Connect.
-- Import local Xray JSON, TXT subscription lists, plain HTTPS subscriptions and QR images. Encrypted `happ://` subscriptions, arbitrary executable plugins, and disabling TLS validation are not supported. An imported file can contain multiple named server configurations. Group routing enabled uses the original Xray rules and DNS; disabled uses only the primary outbound and drops custom routing/DNS. Imported inbounds are never opened as provided. TCP/ICMP checks measure direct host reachability, and GET/HEAD use a temporary Xray instance. Use only configs you trust.
-- No servers or access credentials are bundled. Profiles and subscription settings are stored locally per user in `%APPDATA%\OrbitVPN` (not an encrypted vault). The runner in this repository currently targets Windows; Android/iOS system VPN integrations and per-app routing are not implemented.
+- Import local Xray JSON, TXT subscription lists, plain HTTPS subscriptions and QR images. Encrypted `happ://` subscriptions, arbitrary executable plugins, and disabling TLS validation are not supported. An imported file can contain multiple named server configurations. Group routing enabled uses the original Xray rules and DNS; disabled uses only the primary outbound and drops custom routing/DNS. Imported inbounds are never opened as provided. TCP/ICMP checks measure direct reachability. Proxy GET/HEAD use a temporary Xray session; results include successful samples and the elapsed time. Auto testing uses proxied checks for UDP transports such as Hysteria2. Use only configs you trust.
+- No servers or access credentials are bundled. Profiles and subscription settings are stored locally per user in `%APPDATA%\OrbitVPN` (not an encrypted vault). Closing the Windows window normally hides it in the notification area. Use the tray menu to change server or mode, show the window, or exit and disconnect.
+
+## Android
+
+Get the `OrbitVPN-Android` artifact from the [Flutter Android workflow](../../actions/workflows/android.yml). The sideloadable APK targets arm64 phones and x86_64 emulators and requires Android 8.0 or newer. Allow Android's VPN consent dialog to use the Xray TUN. The active tunnel runs in a foreground service; leaving the app does not stop it, and the service can be stopped in the app or from its notification when notifications are allowed. App management and direct probes are excluded from its own tunnel. Proxy HEAD checks use a temporary native instance and are available before connecting. Windows system Proxy and OpenVPN are not included in the Android APK. iOS and per-app routing are not implemented.
+
+## Visual and performance checks
+
+The Windows workflow publishes PNGs captured by Flutter at desktop (1320 × 820) and phone (390 × 844) sizes. A separate test loads 900 synthetic profiles, checks that only nearby rows are built, and tests auto selection across both groups. The Android workflow also installs the release APK and captures a Pixel 6 emulator if available. These checks do not claim a refresh rate on end-user hardware.
 
 ## Development
 
