@@ -88,6 +88,8 @@ void main() {
         await tester.runAsync(() async {
           final path=File('${Platform.environment['WINDIR']}/Fonts/segoeui.ttf');
           if(path.existsSync()){ final loader=FontLoader('Segoe UI')..addFont(path.readAsBytes().then(ByteData.sublistView));await loader.load(); }
+          final icons=Platform.environment['ORBIT_MATERIAL_ICONS'];
+          if(icons!=null){final loader=FontLoader('MaterialIcons')..addFont(File(icons).readAsBytes().then(ByteData.sublistView));await loader.load();}
         });
       }
       final fixture=Fixture([group('a','Европа · Основная',[server('b','Нидерланды'),server('b2','Германия'),server('b3','Франция'),server('b4','Финляндия')]),group('b','Резервные узлы',[server('b5','Швеция'),server('b6','Польша')])],theme:theme);

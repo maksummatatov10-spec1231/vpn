@@ -48,6 +48,9 @@ jobs:
           }
           Run-Flutter @('analyze')
           $env:ORBIT_CAPTURE = '1'
+          $sdk = Split-Path (Split-Path (Get-Command flutter).Source)
+          $env:ORBIT_MATERIAL_ICONS = Join-Path $sdk 'bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf'
+          if (!(Test-Path $env:ORBIT_MATERIAL_ICONS)) { throw 'Flutter Material Icons font is missing' }
           Run-Flutter @('test', '--reporter', 'expanded')
       - name: Upload screenshots
         uses: actions/upload-artifact@v4
@@ -55,15 +58,23 @@ jobs:
           name: OrbitVPN-Visuals
           path: client/build/visuals/*.png
           if-no-files-found: error
-      - name: Publish compact render proofs to checks
+      - name: Publish compact desktop render
         shell: pwsh
         run: |
-          foreach ($pic in (Get-ChildItem client/build/visuals/*.jpg)) {
-            $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($pic.FullName))
-            for ($i=0; $i -lt $b64.Length; $i+=3600) {
-              $chunk = $b64.Substring($i,[Math]::Min(3600,$b64.Length-$i))
-              Write-Host "::notice title=Render preview::$($pic.BaseName):$i`:$chunk"
-            }
+          $pic = Get-Item client/build/visuals/orbit-desktop.jpg
+          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($pic.FullName))
+          for ($i=0; $i -lt $b64.Length; $i+=3600) {
+            $chunk = $b64.Substring($i,[Math]::Min(3600,$b64.Length-$i))
+            Write-Host "::notice title=Render preview::$($pic.BaseName):$i`:$chunk"
+          }
+      - name: Publish compact phone render
+        shell: pwsh
+        run: |
+          $pic = Get-Item client/build/visuals/orbit-phone.jpg
+          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($pic.FullName))
+          for ($i=0; $i -lt $b64.Length; $i+=3600) {
+            $chunk = $b64.Substring($i,[Math]::Min(3600,$b64.Length-$i))
+            Write-Host "::notice title=Render preview::$($pic.BaseName):$i`:$chunk"
           }
 
       - name: Compile Flutter Windows release
