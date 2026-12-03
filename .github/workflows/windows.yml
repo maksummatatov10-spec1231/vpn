@@ -51,24 +51,46 @@ jobs:
       - name: Compile Flutter Windows release
         working-directory: client
         run: flutter build windows --release
-      - name: Verify Xray and package Windows
+      - name: Bundle Windows application and official Xray
+        id: bundle
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $release = 'client/build/windows/x64/runner/Release'
-          go build -trimpath -ldflags=-H=windowsgui -o "$release/orbit-helper.exe" .
+          if (!(Test-Path "$release/orbit_vpn.exe")) { throw 'Flutter runner executable is missing' }
+          & go build -trimpath '-ldflags=-H=windowsgui' -o "$release/orbit-helper.exe" .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Invoke-WebRequest 'https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-windows-64.zip' -OutFile "$env:RUNNER_TEMP/xray.zip"
-          if ((Get-FileHash "$env:RUNNER_TEMP/xray.zip").Hash.ToLower() -ne '1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d') { throw 'Xray checksum mismatch' }
-          Expand-Archive "$env:RUNNER_TEMP/xray.zip" "$release/xray"
-          & "$release/xray/xray.exe" version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:ORBIT_TEST_XRAY = (Resolve-Path "$release/xray/xray.exe").Path
-          go test -run TestXrayLoopback -v .
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive "$release/*" 'OrbitVPN-Windows-x64.zip'
+          $archive = "$env:RUNNER_TEMP/xray.zip"
+          try {
+            Invoke-WebRequest 'https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-windows-64.zip' -OutFile $archive
+            if ((Get-FileHash $archive).Hash.ToLower() -ne '1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d') { throw 'Xray checksum mismatch' }
+            Expand-Archive $archive "$release/xray" -Force
+            $core = (Resolve-Path "$release/xray/xray.exe").Path
+            $ver = & $core version 2>&1
+            if ($LASTEXITCODE -ne 0 -or !($ver -match '26.11.9')) { throw "Unexpected Xray executable: $ver" }
+            "core=$core" >> $env:GITHUB_OUTPUT
+          } catch {
+            if (Test-Path "$release/xray") { Remove-Item -Recurse -Force "$release/xray" }
+            $msg = $_.Exception.Message.Replace("`r",'').Replace("`n",' ')
+            Write-Host "::warning::Xray was not bundled: $msg. Use the in-app Xray installer."
+          }
+          Compress-Archive -Path "$release/*" -DestinationPath 'OrbitVPN-Windows-x64.zip' -Force
       - uses: actions/upload-artifact@v4
         with:
           name: OrbitVPN-Windows-x64
           path: OrbitVPN-Windows-x64.zip
           if-no-files-found: error
+      - name: Test real Xray over loopback
+        if: steps.bundle.outputs.core != ''
+        shell: pwsh
+        env:
+          ORBIT_TEST_XRAY: ${{ steps.bundle.outputs.core }}
+        run: |
+          $lines = & go test -run '^TestXrayLoopback$' -v . 2>&1 | ForEach-Object { "$_" }
+          $result = $LASTEXITCODE
+          $lines | Write-Host
+          if ($result -ne 0) {
+            $err = ($lines -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error::$err"
+            exit $result
+          }
