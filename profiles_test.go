@@ -130,8 +130,11 @@ func TestXrayLoopback(t *testing.T) {
 		t.Fatal(e)
 	}
 	a := &app{token: "synthetic-probe-token", host: "127.0.0.1:49273", tunnel: engine}
+	// Even an explicit group block rule cannot intercept this selected-outbound probe.
+	profile.Config["outbounds"] = append(array(profile.Config["outbounds"]), obj{"protocol": "blackhole", "tag": "block"})
+	profile.Config["routing"] = obj{"rules": []any{obj{"type": "field", "network": "tcp", "outboundTag": "block"}}}
 	for _, method := range []string{"get", "head"} {
-		body, _ := json.Marshal(probeRequest{Config: profile.Config, Method: method, URL: httpTarget.URL, Attempts: 3})
+		body, _ := json.Marshal(probeRequest{Config: profile.Config, Method: method, URL: httpTarget.URL, Attempts: 3, Routing: true})
 		r := httptest.NewRequest(http.MethodPost, "http://"+a.host+"/api/ping", strings.NewReader(string(body))).WithContext(ctx)
 		r.Header.Set("X-Orbit-Token", a.token)
 		w := httptest.NewRecorder()

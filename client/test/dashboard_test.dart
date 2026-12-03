@@ -62,7 +62,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('connection-toggle')));
     await tester.pumpAndSettle();
     expect(fixture.probes.where((p)=>p['method']=='tcp').length,900);
-    expect(fixture.probes.where((p)=>p['method']=='get'),isNotEmpty);
+    expect(fixture.probes.where((p)=>p['method']=='head'),isNotEmpty);
     expect(fixture.active,'b');
     await tester.pumpWidget(const SizedBox());
   });
@@ -74,16 +74,17 @@ void main() {
     await tester.tap(find.descendant(of:find.byKey(const ValueKey('server-b')),matching:find.byTooltip('Проверить пинг')));await tester.pumpAndSettle();
     expect(find.text('42 мс'),findsOneWidget);
     expect(fixture.probes.single['attempts'],3);
-    expect(find.textContaining('TCP · 42 мс'),findsOneWidget);
+    expect(fixture.probes.single['method'],'head');
+    expect(find.textContaining('Proxy HEAD · 42 мс'),findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
-  testWidgets('Desktop row retries via Xray HEAD when TCP fails',(tester)async{
+  testWidgets('Desktop row uses Xray HEAD even if direct TCP fails',(tester)async{
     await tester.binding.setSurfaceSize(const Size(1260,820));
     addTearDown(()=>tester.binding.setSurfaceSize(null));
     final fixture=Fixture([group('b','Подписка',[server('b','Нидерланды')])],tcpFails:true);
     await tester.pumpWidget(OrbitApp(engine:fixture));await tester.pumpAndSettle();
     await tester.tap(find.descendant(of:find.byKey(const ValueKey('server-b')),matching:find.byTooltip('Проверить пинг')));await tester.pumpAndSettle();
-    expect(fixture.probes.map((p)=>p['method']),['tcp','head']);
+    expect(fixture.probes.map((p)=>p['method']),['head']);
     expect(find.text('42 мс'),findsOneWidget);
     expect(find.textContaining('Proxy HEAD · 42 мс'),findsOneWidget);
     await tester.pumpWidget(const SizedBox());

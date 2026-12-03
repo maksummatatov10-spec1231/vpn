@@ -19,6 +19,7 @@
       <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="true" />
       <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
     </service>
+    <service android:name=".OrbitProbeService" android:exported="false" android:process=":probe" />
     <service android:name=".OrbitVpnService" android:permission="android.permission.BIND_VPN_SERVICE" android:foregroundServiceType="specialUse" android:exported="true">
       <intent-filter><action android:name="android.net.VpnService" /></intent-filter>
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-initiated persistent encrypted VPN tunnel" />

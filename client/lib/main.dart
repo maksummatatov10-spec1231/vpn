@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'bridge.dart';
+import 'file_import.dart';
 import 'qr.dart';
 import 'quality.dart';
 import 'mobile_bridge.dart';
@@ -138,7 +139,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         ua = data['ua'] as String? ?? ''; pingMode = data['pingMode'] as String? ?? 'auto';
         testUrl = data['testUrl'] as String? ?? testUrl;
         autoSelect = data['autoSelect'] == true; autoConnect = data['autoConnect'] == true;
-        if (widget.mobile) { if(mode!='auto' && mode!='tun') mode='auto'; if(pingMode=='get') pingMode='head'; }
+        if (widget.mobile && mode!='auto' && mode!='tun') mode='auto';
         widget.theme(theme);
       }
       poll = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -232,28 +233,43 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   Future<void> importDialog({Json? group, Json? replace, bool clipboardOnly=false}) async {
     if (engine == null || startupError != null) return;
     final type = clipboardOnly?'clipboard':await showDialog<String>(context: context, builder: (ctx) => SimpleDialog(title: Text(replace == null ? 'Добавить серверы' : 'Заменить профиль'), children: [
-      for (final (kind,icon,label) in [('text',Icons.content_paste,'Вставить ссылку, TXT или JSON'),('file',Icons.description_outlined,widget.mobile?'Открыть файл JSON / TXT':'Открыть файл JSON / TXT / OVPN'),('qr',Icons.qr_code_2,'Открыть изображение QR'),('url',Icons.link,'Открытая HTTPS-подписка')])
+      for (final (kind,icon,label) in [('text',Icons.content_paste,'Вставить ссылку, TXT или JSON'),('file',Icons.description_outlined,replace!=null?'Открыть файл профиля':widget.mobile?'Выбрать файлы JSON / TXT':'Выбрать файлы JSON / TXT / OVPN'),('qr',Icons.qr_code_2,'Открыть изображение QR'),('url',Icons.link,'Открытая HTTPS-подписка')])
         SimpleDialogOption(onPressed: () => Navigator.pop(ctx,kind), child: ListTile(leading: Icon(icon), title: Text(label), contentPadding: EdgeInsets.zero)),
     ]));
     if (!mounted || type == null) return;
     try {
       String? text;
-      var ovpn=false;
-      if (type == 'file' || type == 'qr') {
-        final file = await openFile(acceptedTypeGroups: [XTypeGroup(label: type=='file'?'Профили Xray и OpenVPN':'Изображения', extensions: type=='file'?['json','txt',if(!widget.mobile)'ovpn']:['png','jpg','jpeg','bmp'], mimeTypes:type=='file'?['application/json','text/plain','application/octet-stream']:['image/*'])]);
-        if (file == null) return;
-        if (await file.length() > (type == 'qr' ? 10*1024*1024 : 2*1024*1024)) throw const FormatException('Файл слишком большой.');
-        ovpn=file.name.toLowerCase().endsWith('.ovpn');
-        final bytes = await file.readAsBytes();
-        text = type=='qr' ? await compute(decodeQr,bytes) : utf8.decode(bytes);
-      } else if (type=='url') { text = await prompt('Подписка', 'https://…'); }
-      else if(clipboardOnly) {text=(await Clipboard.getData(Clipboard.kTextPlain))?.text;if(text==null||text.trim().isEmpty){notice('Буфер обмена пуст.');return;}}
-      else { final clip = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? ''; if (!mounted) return; text=await prompt('Импорт профиля', 'Ссылка, TXT или JSON', initial: clip.length < 100000 ? clip : '', lines: 5); }
-      if (!mounted || text == null || text.trim().isEmpty) return;
-      text=text.trim();
-      final isUrl = type=='url' || (text.startsWith('https://') && !text.contains(RegExp(r'\s')));
-      final result = await engine!.call('import', {'text':text,'subscription':isUrl,'openvpn':ovpn,'userAgent':(group?['ua'] as String?)?.isNotEmpty == true ? group!['ua'] : ua}) as Json;
-      final profiles = (result['profiles'] as List<dynamic>).cast<Json>();
+      final List<Json> profiles;
+      var isUrl=false, skipped=0, failedFiles=0;
+      if (type=='file') {
+        final filters=[XTypeGroup(label:'Файлы профилей', extensions:['json','txt',if(!widget.mobile)'ovpn'], mimeTypes:['application/json','text/plain','application/octet-stream'])];
+        final List<XFile> files;
+        if (replace==null) {
+          files=await openFiles(acceptedTypeGroups:filters);
+        } else {
+          final file=await openFile(acceptedTypeGroups:filters);
+          files=file==null?<XFile>[]:[file];
+        }
+        if (files.isEmpty || !mounted) return;
+        final batch=await importProfileFiles(engine!,files);
+        profiles=batch.profiles; skipped=batch.skipped; failedFiles=batch.failedFiles;
+        if (profiles.isEmpty) throw const FormatException('В выбранных файлах нет поддерживаемых профилей. Лимит: 2 МБ на файл, 8 МБ суммарно.');
+      } else {
+        if (type=='qr') {
+          final file=await openFile(acceptedTypeGroups:[const XTypeGroup(label:'Изображения',extensions:['png','jpg','jpeg','bmp'],mimeTypes:['image/*'])]);
+          if (file==null) return;
+          if (await file.length()>10*1024*1024) throw const FormatException('Файл слишком большой.');
+          text=await compute(decodeQr,await file.readAsBytes());
+        } else if (type=='url') {text=await prompt('Подписка','https://…');}
+        else if (clipboardOnly) {text=(await Clipboard.getData(Clipboard.kTextPlain))?.text;if(text==null||text.trim().isEmpty){notice('Буфер обмена пуст.');return;}}
+        else {final clip=(await Clipboard.getData(Clipboard.kTextPlain))?.text??'';if(!mounted)return;text=await prompt('Импорт профиля','Ссылка, TXT или JSON',initial:clip.length<100000?clip:'',lines:5);}
+        if (!mounted || text==null || text.trim().isEmpty) return;
+        text=text.trim();
+        isUrl=type=='url' || (text.startsWith('https://') && !text.contains(RegExp(r'\s')));
+        final result=await engine!.call('import',{'text':text,'subscription':isUrl,'userAgent':(group?['ua'] as String?)?.isNotEmpty==true?group!['ua']:ua}) as Json;
+        profiles=(result['profiles'] as List<dynamic>).cast<Json>();
+        skipped=result['skipped'] as int? ?? 0;
+      }
       if (replace != null && profiles.length != 1) throw const FormatException('Для замены нужен ровно один профиль.');
       if (!mounted) return;
       if (group == null && groups.isNotEmpty) {
@@ -280,7 +296,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         }
         target['open']=true; page='servers'; if (selected.isEmpty && servers(target).isNotEmpty) selected=servers(target).first['id'] as String;
       });
-      notice('Импортировано: ${profiles.length}${result['skipped']==0 ? '' : ' · пропущено: ${result['skipped']}'}');
+      notice('Импортировано: ${profiles.length}${skipped==0?'':' · пропущено профилей: $skipped'}${failedFiles==0?'':' · не прочитано файлов: $failedFiles'}');
     } catch (e) { notice(clean(e)); }
   }
 
@@ -290,27 +306,18 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final n=metric(key);
     if (!mounted || n.value.pending || ticket?.cancelled==true) return null;
     n.value=(result:n.value.result,pending:true);
-    var selectedMethod=method??probeMethod(s,pingMode);
-    if (widget.mobile && selectedMethod=='get') selectedMethod='head';
+    final selectedMethod=method??manualProbeMethod(s,pingMode);
     final started=Stopwatch()..start();
     Future<Quality> check(String checking) async {
       final body=<String,dynamic>{'host':s['host'],'port':s['port'],'method':checking,'url':testUrl,'attempts':attempts,
-        if(proxyMethods.contains(checking)) 'config':s['config'], 'routing':candidate.group['routing']!=false};
+        if(proxyMethods.contains(checking)) 'config':s['config']};
       final e=engine!;
       final raw=(e is Bridge ? await e.request('ping',body,cancel:ticket?.signal) : await e.call('ping',body)) as Json;
       return Quality.read(raw);
     }
     try {
-      var result=await check(selectedMethod);
+      final result=await check(selectedMethod);
       if (!mounted || ticket?.cancelled==true) return null;
-      if(!quiet && method==null && pingMode=='auto' && selectedMethod=='tcp' && result.successful==0 && status['installed']==true && s['protocol']!='openvpn') {
-        final tcp=result;
-        selectedMethod='head';
-        final proxy=await check(selectedMethod);
-        if (!mounted) return null;
-        result=Quality(samples:proxy.samples,elapsed:tcp.elapsed+proxy.elapsed,method:proxy.method,
-          reason:proxy.successful>0?'TCP не ответил; результат через Xray': '${tcp.reason.isEmpty?'TCP: нет ответа':tcp.reason} · ${proxy.reason.isEmpty?'Proxy: нет ответа':proxy.reason}');
-      }
       n.value=(result:result,pending:false);
       if (!quiet) notice(result.median==null?'${s['name']} · ${result.reason.isEmpty?'нет ответа':result.reason}':'${s['name']} · ${result.label} · ${result.median} мс · ${result.successful}/${result.samples.length}');
       return result;
@@ -350,7 +357,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     if (list.isEmpty) { notice('Нет серверов для проверки.'); return; }
     final ticket=ScanTicket();scanTicket=ticket;
     try {
-      final replies=await runScan([for(final c in list) (candidate:c,method:probeMethod(c.server,pingMode))],ticket,'Проверка доступности');
+      final replies=await runScan([for(final c in list) (candidate:c,method:manualProbeMethod(c.server,pingMode))],ticket,'Проверка группы',attempts:1);
       if (!ticket.cancelled) notice('Ответили ${replies.length} из ${list.length} серверов');
     } finally {if(scanTicket==ticket) scanTicket=null; if(mounted) scan.value=null;}
   }
@@ -375,7 +382,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         final openvpn=ranked.where((r)=>r.candidate.server['protocol']=='openvpn' && r.value.successful>=2).firstOrNull;
         final winners=ranked.where((r)=>r.candidate.server['protocol']!='openvpn' && r.value.successful>=2).take(8).toList();
         if(winners.isNotEmpty && status['installed']!=true && openvpn==null) await ensureCore();
-        final verified=status['installed']==true && winners.isNotEmpty ? await runScan([for(final r in winners) (candidate:r.candidate,method:widget.mobile?'head':'get')],ticket,'Автовыбор · через Xray') : <({Candidate candidate,Quality value})>[];
+        final verified=status['installed']==true && winners.isNotEmpty ? await runScan([for(final r in winners) (candidate:r.candidate,method:'head')],ticket,'Автовыбор · через Xray') : <({Candidate candidate,Quality value})>[];
         if (ticket.cancelled || !mounted) return;
         final best=verified.where((r)=>r.value.successful>=2).firstOrNull;
         if(best==null && openvpn==null) throw StateError('Ни один сервер не подтвердил минимум два стабильных ответа.');
@@ -491,7 +498,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     if(result==null) return onProbe==null ? Text('—',style:TextStyle(color:secondary)) : IconButton(tooltip:'Проверить пинг',onPressed:onProbe,icon:const Icon(Icons.speed,size:19));
     final ms=result.median;
     final badge=tag(ms==null?'Нет ответа':'$ms мс',hue:ms==null?colors.error:dark?const Color(0xff8ae2cd):const Color(0xff117358));
-    return Tooltip(message:result.detail,child:onProbe==null?badge:InkWell(onTap:onProbe,borderRadius:BorderRadius.circular(7),child:badge));
+    return Tooltip(message:result.detail,child:onProbe==null?badge:InkWell(onTap:()=>showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
+      title:Text(ms==null?'Нет ответа':'$ms мс · ${result.label}'),content:Text(result.detail),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Закрыть')),
+        TextButton(onPressed:(){Navigator.pop(ctx);onProbe();},child:const Text('Повторить'))],
+    )),borderRadius:BorderRadius.circular(7),child:badge));
   });
   Widget serverRow(Json g,Json s) {
     final key=s['id'] as String;
@@ -607,7 +618,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       const ListTile(leading:Icon(Icons.info_outline),title:Text('Прокси для отдельных приложений'),subtitle:Text('В этой сборке недоступны. Системный Proxy не охватывает программы, которые его игнорируют.')),
     ])),const SizedBox(height:19),
     caption('ПИНГ И ПОДПИСКИ'),const SizedBox(height:8),
-    panel(Column(children:[choice('Метод проверки','Авто: TCP для потоковых протоколов, Xray для Hysteria2 и KCP.',pingMode,{'auto':'Авто','tcp':'TCP',if(!widget.mobile)'get':'Proxy GET','head':'Proxy HEAD','icmp':'ICMP'},(s)=>change(()=>pingMode=s)),const Divider(height:1),
+    panel(Column(children:[choice('Метод проверки','Авто: HTTPS через выбранный профиль Xray. TCP и ICMP проверяют только доступность сервера.',pingMode,{'auto':'Авто','tcp':'TCP','get':'Proxy GET','head':'Proxy HEAD','icmp':'ICMP'},(s)=>change(()=>pingMode=s)),const Divider(height:1),
       ListTile(title:const Text('Тестовый HTTPS URL'),subtitle:Text(testUrl,maxLines:1,overflow:TextOverflow.ellipsis),trailing:const Icon(Icons.chevron_right),onTap:() async {final s=await prompt('Тестовый URL','https://…',initial:testUrl); if(s!=null && s.isNotEmpty) change(()=>testUrl=s);}),const Divider(height:1),
       ListTile(title:const Text('User-Agent подписок'),subtitle:Text(ua.isEmpty?'OrbitVPN/0.1':ua,maxLines:1,overflow:TextOverflow.ellipsis),trailing:const Icon(Icons.chevron_right),onTap:() async {final s=await prompt('User-Agent подписок','Пусто — значение по умолчанию',initial:ua); if(s!=null) change(()=>ua=s);}),
     ])),

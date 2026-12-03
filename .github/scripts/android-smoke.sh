@@ -53,3 +53,18 @@ for attempt in {1..12}; do
   sleep 1
 done
 adb shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | grep 'com.orbitvpn.client/.MainActivity'
+
+# Release APK instrumentation exercises native Xray and the private bound process.
+probe_test=$(find client/build/app/outputs/apk -type f -name '*androidTest.apk' -print -quit)
+[[ -n "$probe_test" ]]
+adb install -r "$probe_test"
+adb shell am instrument -w -r -e class com.orbitvpn.client.ProbeTest \
+  com.orbitvpn.client.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/orbit-probe-device.log"
+python3 - <<'PYTEST'
+from pathlib import Path
+from os import environ
+text=Path(environ['RUNNER_TEMP'],'orbit-probe-device.log').read_text()
+if 'OK (2 tests)' not in text:
+    print('::error::'+text[-3800:].replace('%','%25').replace('\n','%0A'))
+    raise SystemExit(1)
+PYTEST

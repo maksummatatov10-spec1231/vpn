@@ -38,6 +38,11 @@ String probeMethod(Json server, String preference) {
   return preference;
 }
 
+// User-facing "Auto" deliberately measures a successful HTTPS exchange through
+// the profile. Catalog ranking can still use a cheap direct first pass.
+String manualProbeMethod(Json server,String preference) =>
+  preference=='auto' && server['protocol']!='openvpn' ? 'head' : probeMethod(server,preference);
+
 // Independent pools keep slow HTTPS startup from stalling reachable TCP nodes.
 Future<void> scanPool<T>(List<T> work, int concurrency, ScanTicket ticket, Future<void> Function(T) run) async {
   var next = 0;

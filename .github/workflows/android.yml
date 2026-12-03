@@ -60,6 +60,15 @@ jobs:
           name: OrbitVPN-Android
           path: OrbitVPN-Android.apk
           if-no-files-found: error
+      - name: Compile APK network regression tests
+        working-directory: client/android
+        shell: bash
+        run: |
+          set -o pipefail
+          if ! ./gradlew :app:assembleReleaseAndroidTest 2>&1 | tee "$RUNNER_TEMP/orbit-android-test-build.log"; then
+            python -c 'import os,pathlib; t=pathlib.Path(os.environ["RUNNER_TEMP"],"orbit-android-test-build.log").read_text(); print("::error::"+"\n".join(t.splitlines()[-60:]).replace("%","%25").replace("\n","%0A"))'
+            exit 1
+          fi
       - name: Enable emulator hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-orbit-kvm.rules

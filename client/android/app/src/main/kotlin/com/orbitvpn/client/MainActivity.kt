@@ -50,14 +50,28 @@ class MainActivity : FlutterActivity() {
             "disconnect" -> OrbitVpnService.disconnect(applicationContext).whenComplete {state,error->
                 runOnUiThread {if(error==null)result.success(state.toString())else failure(result,error)}
             }
-            "status", "load", "save", "import", "ping", "install" -> AndroidCore.jobs.execute {
+            "ping" -> {
+                try {
+                    val request=JSONObject(text)
+                    if(request.optString("method") in setOf("head","get")) {
+                        val first=request.getJSONObject("config").getJSONArray("outbounds").getJSONObject(0)
+                        request.put("config",JSONObject().put("outbounds",org.json.JSONArray().put(first)))
+                        OrbitProbeService.request(applicationContext,request.toString()) {answer,error->
+                            if(error==null) result.success(answer) else result.error("probe",error,null)
+                        }
+                    } else AndroidCore.jobs.execute {
+                        try {val answer=AndroidCore.directProbe(request).toString();runOnUiThread {result.success(answer)}}
+                        catch(e:Exception){runOnUiThread {failure(result,e)}}
+                    }
+                } catch(e:Exception) {failure(result,e)}
+            }
+            "status", "load", "save", "import", "install" -> AndroidCore.jobs.execute {
                 try {
                     val answer=when(call.method){
                         "status","install" -> OrbitVpnService.snapshot.json().toString()
                         "load" -> AndroidCore.load(applicationContext)
                         "save" -> AndroidCore.save(applicationContext,text)
                         "import" -> AndroidCore.import(applicationContext,JSONObject(text)).toString()
-                        "ping" -> AndroidCore.probe(applicationContext,JSONObject(text)).toString()
                         else -> error("Неизвестная команда")
                     }
                     runOnUiThread { result.success(answer) }

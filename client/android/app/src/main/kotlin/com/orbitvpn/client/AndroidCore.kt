@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.AtomicFile
 import android.util.Base64
+import okhttp3.ConnectionPool
+import okhttp3.Credentials
 import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
@@ -16,7 +18,9 @@ import java.io.IOException
 import java.lang.reflect.Proxy
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.Socket
+import java.util.UUID
 import java.net.URLDecoder
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -185,8 +189,8 @@ internal object AndroidCore {
         return dir
     }
 
-    fun probe(context: Context, request: JSONObject): JSONObject {
-        val method=request.optString("method","tcp").let { if(it=="get")"head" else it }
+    fun directProbe(request: JSONObject): JSONObject {
+        val method=request.optString("method","tcp")
         val host=request.optString("host");val port=request.optInt("port");val attempts=request.optInt("attempts",1).coerceIn(1,3)
         require(validHost(host)&&port in 1..65535){"Неверный адрес сервера"}
         val start=SystemClock.elapsedRealtime();var reason="";val samples=JSONArray()
@@ -199,20 +203,8 @@ internal object AndroidCore {
                         val bin=if(':' in host)"/system/bin/ping6" else "/system/bin/ping"
                         val process=ProcessBuilder(bin,"-n","-c","1","-W","2",host).redirectErrorStream(true).start()
                         try { if(!process.waitFor(3,TimeUnit.SECONDS)||process.exitValue()!=0)throw IOException("ICMP: нет ответа")
-                            (Regex("time[=<]([0-9.]+)").find(process.inputStream.bufferedReader().use {it.readText()})?.groupValues?.get(1)?.toDoubleOrNull()?.toLong()?:1L).coerceAtLeast(1)
+                            (Regex("time[=<]([0-9.]+)").find(process.inputStream.bufferedReader().use {it.readText()})?.groupValues?.get(1)?.toDoubleOrNull()?.toLong()?:throw IOException("ICMP: ответ не распознан")).coerceAtLeast(1)
                         } finally {process.destroy()}
-                    }
-                    "head" -> synchronized(operations) {
-                        require(OrbitVpnService.snapshot.active.isEmpty()) { "Проверка других профилей через Xray на Android доступна до подключения" }
-                        bootstrap(context)
-                        val clean=extract(request.getJSONObject("config"))?.getJSONObject("config")?:error("Некорректный профиль Xray")
-                        val target=request.optString("url",PRIMARY);require(target.toHttpUrlOrNull()?.isHttps==true){"Нужен HTTPS URL"}
-                        fun test(url:String):Long? {
-                            val payload=JSONObject().put("url",url).put("timeout",4).put("configs",JSONArray().put(JSONObject().put("xrayJson",clean.toString())))
-                            val item=invoke("pingBatch",payload).optJSONObject("data")?.optJSONArray("results")?.optJSONObject(0)
-                            return item?.takeIf {it.optBoolean("success")}?.optLong("delay")?.coerceAtLeast(1)
-                        }
-                        test(target)?: (if(i==0&&target==PRIMARY)test(BACKUP)else null) ?:throw IOException("Proxy: нет ответа по HTTPS")
                     }
                     else -> error("Этот метод проверки не поддерживается")
                 }
@@ -220,6 +212,74 @@ internal object AndroidCore {
             samples.put(sample?:JSONObject.NULL)
         }
         return JSONObject().put("method",method).put("samples",samples).put("elapsed",SystemClock.elapsedRealtime()-start).put("reason",reason)
+    }
+
+    /** Only invoked in :probe. Its managed core must never be the VPN core. */
+    fun proxyProbe(context: Context, request: JSONObject, base: OkHttpClient = OkHttpClient()): JSONObject {
+        val method=request.optString("method")
+        require(method=="get" || method=="head") { "Неизвестный метод HTTPS-проверки" }
+        val attempts=request.optInt("attempts",1).coerceIn(1,3)
+        var target=request.optString("url").trim().ifEmpty {PRIMARY}
+        val url=target.toHttpUrlOrNull()
+        require(url?.isHttps==true && url.username.isEmpty() && url.password.isEmpty()) {"Нужен HTTPS URL без логина и пароля"}
+        val started=SystemClock.elapsedRealtime()
+        val validated=extract(request.getJSONObject("config")) ?: error("Некорректный профиль Xray")
+        val outbound=validated.getJSONObject("config").getJSONArray("outbounds").getJSONObject(0)
+        val loopback=InetAddress.getByName("127.0.0.1")
+        val port=ServerSocket(0,1,loopback).use {it.localPort}
+        val password=UUID.randomUUID().toString()
+        val authorization=Credentials.basic("orbit",password)
+        val inSettings=JSONObject().put("accounts",JSONArray().put(JSONObject().put("user","orbit").put("pass",password)))
+        val config=JSONObject().put("log",JSONObject().put("loglevel","none"))
+            .put("outbounds",JSONArray().put(outbound))
+            .put("inbounds",JSONArray().put(JSONObject().put("listen","127.0.0.1").put("port",port).put("protocol","http").put("settings",inSettings)))
+        val pool=ConnectionPool(0,1,TimeUnit.SECONDS)
+        val client=base.newBuilder().proxy(java.net.Proxy(java.net.Proxy.Type.HTTP,InetSocketAddress(loopback,port)))
+            .proxyAuthenticator { _, response ->
+                if (response.request.header("Proxy-Authorization")!=null) null
+                else response.request.newBuilder().header("Proxy-Authorization",authorization).build()
+            }.connectionPool(pool).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+            .callTimeout(4500,TimeUnit.MILLISECONDS).connectTimeout(3500,TimeUnit.MILLISECONDS).build()
+        val samples=JSONArray();var reason=""
+        fun sample(testUrl:String): Pair<Long?, String> {
+            val now=SystemClock.elapsedRealtime()
+            return try {
+                val req=Request.Builder().url(testUrl).method(method.uppercase(),null).header("User-Agent","OrbitVPN/0.2").build()
+                client.newCall(req).execute().use { res ->
+                    if(res.code in 200..399) (SystemClock.elapsedRealtime()-now).coerceAtLeast(1) to ""
+                    else null to "Тестовый сайт: HTTP ${res.code}"
+                }
+            } catch(e: IOException) {
+                null to when(e) {
+                    is javax.net.ssl.SSLException -> "HTTPS: ошибка TLS-сертификата или рукопожатия"
+                    is java.io.InterruptedIOException -> "HTTPS: тайм-аут"
+                    is java.net.ConnectException -> "Xray: локальный прокси не запустился"
+                    else -> "Xray не получил ответ через профиль"
+                }
+            }
+        }
+        bootstrap(context)
+        try {
+            val reply=invoke("runXray",JSONObject().put("xrayJson",config.toString()))
+            require(reply.optBoolean("success")) { "Xray не запустил профиль: проверьте конфигурацию и транспорт" }
+            var fallback=target==PRIMARY
+            repeat(attempts) {
+                var (ms,why)=sample(target)
+                if(ms==null && fallback) {
+                    fallback=false
+                    val (alt,altReason)=sample(BACKUP)
+                    if(alt!=null) { target=BACKUP;ms=alt;why="" }
+                    else why="$why · резервный URL: $altReason"
+                }
+                if(ms==null) reason=why
+                samples.put(ms?:JSONObject.NULL)
+            }
+        } finally {
+            pool.evictAll()
+            runCatching { invoke("stopXray") }
+        }
+        return JSONObject().put("method",method).put("samples",samples)
+            .put("elapsed",SystemClock.elapsedRealtime()-started).put("reason",reason)
     }
 
     private val subscriptions=OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)

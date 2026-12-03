@@ -1,0 +1,96 @@
+package com.orbitvpn.client
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.DataInputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+@RunWith(AndroidJUnit4::class)
+class ProbeTest {
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val loopback=InetAddress.getByName("127.0.0.1")
+
+    @Test fun installedApkUsesRealXrayForHttpsMethods() {
+        val cert=HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
+        val serverTls=HandshakeCertificates.Builder().heldCertificate(cert).build()
+        val clientTls=HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+        val client=OkHttpClient.Builder().sslSocketFactory(clientTls.sslSocketFactory(),clientTls.trustManager).build()
+        MockWebServer().use { endpoint ->
+            endpoint.useHttps(serverTls.sslSocketFactory(),false)
+            endpoint.start(loopback,0)
+            ServerSocket(0,10,loopback).use { relay ->
+                val workers=Executors.newCachedThreadPool()
+                workers.execute {
+                    while(!relay.isClosed) {
+                        val upstream=runCatching { relay.accept() }.getOrNull() ?: break
+                        workers.execute { runCatching { upstream.use { serve(it,endpoint.port,workers) } } }
+                    }
+                }
+                try {
+                    val profile=JSONObject().put("outbounds",JSONArray().put(JSONObject().put("protocol","socks")
+                        .put("settings",JSONObject().put("address","127.0.0.1").put("port",relay.localPort))))
+                    val request=JSONObject().put("config",profile).put("url","https://127.0.0.1:${endpoint.port}/probe").put("attempts",1)
+                    for(method in listOf("head","get")) {
+                        endpoint.enqueue(MockResponse().setResponseCode(204))
+                        val report=AndroidCore.proxyProbe(context,request.put("method",method),client)
+                        assertEquals(report.toString(),method,report.getString("method"))
+                        assertTrue(report.toString(),report.getJSONArray("samples").optLong(0)>0)
+                        assertEquals(method.uppercase(),endpoint.takeRequest(4,TimeUnit.SECONDS)?.method)
+                    }
+                    endpoint.enqueue(MockResponse().setResponseCode(403))
+                    val report=AndroidCore.proxyProbe(context,request,client)
+                    assertTrue(report.toString(),report.getJSONArray("samples").isNull(0))
+                    assertTrue(report.toString(),report.getString("reason").contains("403"))
+                } finally { relay.close();workers.shutdownNow() }
+            }
+        }
+    }
+
+    @Test fun privateProcessReturnsValidationErrorOverBinder() {
+        val done=CountDownLatch(1)
+        var error:String?=null
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            OrbitProbeService.request(context,"""{"method":"head","url":"http://127.0.0.1"}""") { _, why -> error=why;done.countDown() }
+        }
+        assertTrue(done.await(12,TimeUnit.SECONDS))
+        assertTrue(error,error?.startsWith("Нужен HTTPS URL")==true)
+    }
+
+    // Synthetic SOCKS fixture exclusively forwards to the local test origin.
+    private fun serve(connection:Socket, port:Int, workers:java.util.concurrent.ExecutorService) {
+        connection.soTimeout=5000
+        val source=DataInputStream(connection.getInputStream())
+        val sink=connection.getOutputStream()
+        check(source.readUnsignedByte()==5)
+        source.readFully(ByteArray(source.readUnsignedByte()))
+        sink.write(byteArrayOf(5,0));sink.flush()
+        check(source.readUnsignedByte()==5 && source.readUnsignedByte()==1 && source.readUnsignedByte()==0)
+        check(source.readUnsignedByte()==1)
+        val ip=ByteArray(4).also {source.readFully(it)}
+        check(ip.contentEquals(loopback.address) && source.readUnsignedShort()==port)
+        Socket(loopback,port).use { origin ->
+            origin.soTimeout=5000
+            sink.write(byteArrayOf(5,0,0,1,127,0,0,1,0,0));sink.flush()
+            val reverse=workers.submit {runCatching { origin.getInputStream().copyTo(sink);connection.shutdownOutput() }}
+            runCatching { source.copyTo(origin.getOutputStream());origin.shutdownOutput() }
+            runCatching { reverse.get(5,TimeUnit.SECONDS) }
+        }
+    }
+}

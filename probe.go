@@ -78,7 +78,11 @@ func (t *tunnel) probe(ctx context.Context, p probeRequest) (probeResult, error)
 		if !t.installed() {
 			return result, errors.New("установите Xray, чтобы проверить сервер через прокси")
 		}
-		dst, e := url.Parse(strings.TrimSpace(p.URL))
+		targetURL := strings.TrimSpace(p.URL)
+		if targetURL == "" {
+			targetURL = defaultProbeURL
+		}
+		dst, e := url.Parse(targetURL)
 		if e != nil || dst.Scheme != "https" || dst.User != nil || !validHost(dst.Hostname()) {
 			return result, errors.New("укажите корректный HTTPS URL для проверки")
 		}
@@ -86,7 +90,8 @@ func (t *tunnel) probe(ctx context.Context, p probeRequest) (probeResult, error)
 		if e != nil {
 			return result, e
 		}
-		cmd, done, port, e := launchCore(ctx, t.binary(), profile, p.Routing, "proxy")
+		// Verify this outbound, not a group rule that could bypass it or pick a different server.
+		cmd, done, port, e := launchCore(ctx, t.binary(), profile, false, "proxy")
 		if e != nil {
 			return result, e
 		}
