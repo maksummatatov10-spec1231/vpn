@@ -22,6 +22,7 @@ android {
         release {
             signingConfig = signingConfigs.getByName("debug") // Sideload build; not a Play Store signing key.
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            testProguardFiles("proguard-test.pro")
         }
     }
 }
@@ -29,8 +30,6 @@ flutter { source = "../.." }
 dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
-    androidTestImplementation("com.google.errorprone:error_prone_annotations:2.36.0")
-    androidTestImplementation("org.codehaus.mojo:animal-sniffer-annotations:1.24")
     androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     androidTestImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
     implementation(files("libs/libXray.aar"))
