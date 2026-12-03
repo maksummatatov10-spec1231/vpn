@@ -7,6 +7,9 @@ on:
       - 'go.mod'
       - '.github/workflows/windows.yml'
   workflow_dispatch:
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -23,14 +26,34 @@ jobs:
         with:
           flutter-version: '3.38.9'
           channel: stable
+          cache: true
       - run: go test ./...
-      - working-directory: client
+      - name: Generate Windows runner
+        working-directory: client
+        run: flutter create --platforms=windows --project-name orbit_vpn --no-pub .
+      - name: Resolve Dart packages
+        working-directory: client
+        run: flutter pub get
+      - name: Check Flutter sources and widgets
+        working-directory: client
+        shell: pwsh
         run: |
-          flutter create --platforms=windows --project-name orbit_vpn --no-pub .
-          flutter pub get
-          flutter analyze
-          flutter test
-          flutter build windows --release
+          function Run-Flutter([string[]] $arguments) {
+            $lines = & flutter @arguments 2>&1 | ForEach-Object { "$_" }
+            $result = $LASTEXITCODE
+            $lines | Write-Host
+            if ($result -ne 0) {
+              $last = ($lines | Select-Object -Last 55) -join "`n"
+              $last = $last.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Host "::error::$last"
+              exit $result
+            }
+          }
+          Run-Flutter @('analyze')
+          Run-Flutter @('test', '--reporter', 'expanded')
+      - name: Compile Flutter Windows release
+        working-directory: client
+        run: flutter build windows --release
       - name: Verify Xray and package Windows
         shell: pwsh
         run: |
