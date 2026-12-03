@@ -1,0 +1,107 @@
+package com.orbitvpn.client
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.VpnService
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import org.json.JSONObject
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.atomic.AtomicReference
+
+class OrbitVpnService : VpnService() {
+    private var device:ParcelFileDescriptor?=null
+    data class State(val active:String="",val since:Long=0,val message:String="") {
+        fun json()=JSONObject().put("installed",true).put("active",active).put("mode",if(active.isEmpty())"" else "tun")
+            .put("systemProxy",false).put("since",since).put("message",message)
+    }
+    private data class Start(val config:JSONObject,val promise:CompletableFuture<JSONObject>)
+    companion object {
+        private const val START="com.orbitvpn.client.START_VPN"
+        private const val STOP="com.orbitvpn.client.STOP_VPN"
+        private const val CHANNEL="orbit-tunnel"
+        @Volatile internal var snapshot=State();private set
+        private val pending=AtomicReference<Start?>()
+        private val stopping=AtomicReference<CompletableFuture<JSONObject>?>()
+        fun connect(c:Context,cfg:JSONObject):CompletableFuture<JSONObject> {
+            val promise=CompletableFuture<JSONObject>()
+            val req=Start(cfg,promise)
+            if(prepare(c)!=null || !pending.compareAndSet(null,req)) {
+                promise.completeExceptionally(IllegalStateException("Нет разрешения VPN или подключение уже идёт"));return promise
+            }
+            try { c.startForegroundService(Intent(c,OrbitVpnService::class.java).setAction(START)) }
+            catch(t:Exception) {pending.compareAndSet(req,null);promise.completeExceptionally(t)}
+            return promise
+        }
+        fun disconnect(c:Context):CompletableFuture<JSONObject> {
+            val result=CompletableFuture<JSONObject>()
+            if(snapshot.active.isEmpty()&&pending.get()==null){result.complete(snapshot.json());return result}
+            if(!stopping.compareAndSet(null,result)){result.completeExceptionally(IllegalStateException("Отключение уже идёт"));return result}
+            try {c.startService(Intent(c,OrbitVpnService::class.java).setAction(STOP))}catch(t:Exception){stopping.compareAndSet(result,null);result.completeExceptionally(t)}
+            return result
+        }
+    }
+    override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
+        when(intent?.action) {
+            START -> {
+                val request=pending.get()
+                if(request==null){stopSelf(startId);return Service.START_NOT_STICKY}
+                try { foreground(false) } catch(t:Exception){pending.compareAndSet(request,null);request.promise.completeExceptionally(t);stopSelf(startId);return Service.START_NOT_STICKY}
+                AndroidCore.vpnJobs.execute {
+                    try {
+                        if(device!=null)error("Сначала отключите текущее соединение")
+                        val id=request.config.optString("id");require(id.isNotEmpty()){"Выберите сервер"}
+                        val assets=AndroidCore.assets(this)
+                        val tunnel=Builder().setSession("Orbit VPN").setMtu(1500)
+                            .addAddress("172.31.249.1",30).addAddress("fd7b:2a64:19e3::1",126)
+                            .addRoute("0.0.0.0",0).addRoute("::",0)
+                            .addDnsServer("1.1.1.1").addDnsServer("2606:4700:4700::1111")
+                            .addDisallowedApplication(packageName)
+                            .setBlocking(false).establish()?:error("Android не разрешил создать VPN")
+                        device=tunnel
+                        val config=AndroidCore.prepareConfig(request.config.getJSONObject("config"),request.config.optBoolean("routing",true),tunnel.fd,assets.absolutePath)
+                        AndroidCore.start(this,config,::protect)
+                        snapshot=State(id,System.currentTimeMillis())
+                        getSystemService(NotificationManager::class.java).notify(42,notification(true))
+                        request.promise.complete(JSONObject().put("status",snapshot.json()))
+                    } catch(t:Exception){
+                        shutdown("Не удалось запустить VPN")
+                        request.promise.completeExceptionally(t)
+                        stopSelf(startId)
+                    } finally {pending.compareAndSet(request,null)}
+                }
+            }
+            STOP -> AndroidCore.vpnJobs.execute {
+                shutdown();stopping.getAndSet(null)?.complete(snapshot.json());stopSelf(startId)
+            }
+            else -> stopSelf(startId)
+        }
+        return Service.START_NOT_STICKY
+    }
+    private fun notification(up:Boolean):Notification {
+        val manager=getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(CHANNEL,"Подключение VPN",NotificationManager.IMPORTANCE_LOW))
+        val show=PendingIntent.getActivity(this,1,Intent(this,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val stop=PendingIntent.getService(this,2,Intent(this,OrbitVpnService::class.java).setAction(STOP),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        return Notification.Builder(this,CHANNEL).setSmallIcon(R.drawable.orbit_icon).setContentTitle("Orbit VPN")
+            .setContentText(if(up)"Туннель активен" else "Подключение…").setOngoing(true).setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setContentIntent(show).addAction(Notification.Action.Builder(null,"Отключить",stop).build()).build()
+    }
+    private fun foreground(up:Boolean) {
+        if(Build.VERSION.SDK_INT>=34)startForeground(42,notification(up),ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        else startForeground(42,notification(up))
+    }
+    private fun shutdown(message:String="") {
+        if(device!=null){AndroidCore.stop();runCatching{device?.close()};device=null}
+        snapshot=State(message=message)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+    }
+    override fun onRevoke() {AndroidCore.vpnJobs.execute {shutdown("Разрешение VPN отозвано");stopSelf()}}
+    override fun onDestroy() {AndroidCore.vpnJobs.execute {if(device!=null)shutdown()};super.onDestroy()}
+}
