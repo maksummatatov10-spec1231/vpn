@@ -33,6 +33,7 @@ void main() {
     await tester.tap(find.text('Готово'));
     await tester.pumpAndSettle();
     expect(find.text('Моя группа'),findsOneWidget);
+    await tester.pump(const Duration(milliseconds:250));
     expect((engine.saved!['groups'] as List).single['name'],'Моя группа');
     await tester.tap(find.text('Настройки'));
     await tester.pumpAndSettle();

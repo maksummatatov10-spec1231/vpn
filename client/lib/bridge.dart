@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 typedef Json = Map<String, dynamic>;
 
@@ -43,15 +44,28 @@ class Bridge implements Engine {
   }
 
   @override
-  Future<dynamic> call(String path, [Json body = const {}]) async {
+  Future<dynamic> call(String path, [Json body = const {}]) => request(path,body);
+
+  Future<dynamic> request(String path, Json body, {Future<void>? cancel}) async {
+    var cancelled = false;
+    HttpClientRequest? pending;
+    unawaited(cancel?.then((_) { cancelled = true; pending?.abort(); }));
+    final encoded = switch(path) {
+      'save' || 'import' || 'connect' => await Isolate.run(() => jsonEncode(body)),
+      _ => jsonEncode(body),
+    };
+    if (cancelled) throw StateError('Проверка отменена');
     final req = await _http.postUrl(Uri.parse('$url/api/$path'));
+    pending = req;
+    if (cancelled) { req.abort(); throw StateError('Проверка отменена'); }
     req.headers.set('X-Orbit-Token', token);
     req.headers.contentType = ContentType.json;
-    req.write(jsonEncode(body));
+    req.write(encoded);
     final response = await req.close().timeout(const Duration(seconds: 135), onTimeout: () {
       req.abort(); throw TimeoutException('Движок не ответил вовремя.');
     });
-    final result = jsonDecode(await response.transform(utf8.decoder).join());
+    final responseText = await response.transform(utf8.decoder).join();
+    final result = responseText.length >= 32768 ? await Isolate.run(() => jsonDecode(responseText)) : jsonDecode(responseText);
     if (response.statusCode != 200) throw StateError((result as Json)['error']?.toString() ?? 'Ошибка движка.');
     return result;
   }

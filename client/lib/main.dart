@@ -10,16 +10,20 @@ import 'package:flutter/services.dart';
 
 import 'bridge.dart';
 import 'qr.dart';
+import 'quality.dart';
+import 'mobile_bridge.dart';
+import 'tray.dart';
+import 'orbit_art.dart';
 
 void main() => runApp(const OrbitApp());
 
-const brand = Color(0xff6356de);
-const ink = Color(0xff192138);
+const brand = Color(0xff365ad6);
 const muted = Color(0xff67718b);
 
 class OrbitApp extends StatefulWidget {
-  const OrbitApp({super.key, this.engine});
+  const OrbitApp({super.key, this.engine, this.mobile});
   final Engine? engine;
+  final bool? mobile;
   @override
   State<OrbitApp> createState() => _OrbitAppState();
 }
@@ -29,7 +33,7 @@ class _OrbitAppState extends State<OrbitApp> {
   ThemeData theme(Brightness b) => ThemeData(
     fontFamily: Platform.isWindows ? 'Segoe UI' : null,
     colorScheme: ColorScheme.fromSeed(seedColor: brand, brightness: b),
-    scaffoldBackgroundColor: b == Brightness.light ? const Color(0xfff6f7fc) : const Color(0xff151827),
+    scaffoldBackgroundColor: b == Brightness.light ? const Color(0xfff3f6fc) : const Color(0xff121a29),
     useMaterial3: true,
     inputDecorationTheme: const InputDecorationTheme(border: OutlineInputBorder(borderRadius: BorderRadius.all(Radius.circular(13)))),
   );
@@ -37,13 +41,14 @@ class _OrbitAppState extends State<OrbitApp> {
   Widget build(BuildContext context) => MaterialApp(
     debugShowCheckedModeBanner: false,
     title: 'Orbit VPN', theme: theme(Brightness.light), darkTheme: theme(Brightness.dark), themeMode: mode,
-    home: Dashboard(engine: widget.engine, theme: (s) => setState(() => mode = ThemeMode.values.byName(s))),
+    home: Dashboard(engine: widget.engine, mobile: widget.mobile ?? Platform.isAndroid, theme: (s) => setState(() => mode = ThemeMode.values.byName(s))),
   );
 }
 
 class Dashboard extends StatefulWidget {
-  const Dashboard({super.key, this.engine, required this.theme});
+  const Dashboard({super.key, this.engine, required this.theme, required this.mobile});
   final Engine? engine;
+  final bool mobile;
   final ValueChanged<String> theme;
   @override
   State<Dashboard> createState() => _DashboardState();
@@ -54,10 +59,15 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   Timer? poll;
   Future<void> writes = Future.value();
   final List<Json> groups = [];
-  final Map<String, int?> delays = {};
-  final Set<String> checking = {};
+  final Map<String, ValueNotifier<({Quality? result, bool pending})>> quality = {};
+  final scan = ValueNotifier<({String label, int done, int total})?>(null);
+  ScanTicket? scanTicket;
+  Timer? saveTimer, scanPaint;
+  bool dirty = false, polling = false;
+  List<({Json group, Json? server})>? visibleCache;
+  final tray = OrbitTray();
   final search = TextEditingController();
-  String selected = '', page = 'servers', query = '', theme = 'system', mode = 'auto', ua = '', pingMode = 'tcp';
+  String selected = '', page = 'servers', query = '', theme = 'system', mode = 'auto', ua = '', pingMode = 'auto';
   String testUrl = 'https://www.gstatic.com/generate_204';
   bool autoSelect = false, autoConnect = false, busy = false, loading = true, exiting = false;
   String? startupError;
@@ -69,7 +79,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   ColorScheme get colors => Theme.of(context).colorScheme;
   bool get dark => Theme.of(context).brightness == Brightness.dark;
   Color get secondary => dark ? const Color(0xffaeb6d0) : muted;
-  Color get surface => dark ? const Color(0xff202437) : Colors.white;
+  Color get surface => dark ? const Color(0xff1a2538) : Colors.white;
   Iterable<Json> get all => groups.expand((g) => servers(g).cast<Json>());
   Json? groupFor(String key) { for (final g in groups) { if (servers(g).any((s) => s['id'] == key)) return g; } return null; }
   Json? get current { for (final s in all) { if (s['id'] == (connected ? status['active'] : selected)) return s; } return null; }
@@ -83,12 +93,16 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
   @override
   void dispose() {
-    poll?.cancel(); search.dispose(); WidgetsBinding.instance.removeObserver(this); super.dispose();
+    poll?.cancel(); saveTimer?.cancel(); scanPaint?.cancel(); scanTicket?.cancel();
+    for(final n in quality.values) { n.dispose(); }
+    scan.dispose(); search.dispose(); tray.dispose(); WidgetsBinding.instance.removeObserver(this); super.dispose();
   }
   @override
   Future<AppExitResponse> didRequestAppExit() async {
     if (exiting) return AppExitResponse.exit;
     exiting = true;
+    scanTicket?.cancel();
+    flushSave();
     await writes;
     try { await engine?.close(); } catch (_) { /* The bridge also observes EOF on its parent pipe. */ }
     return AppExitResponse.exit;
@@ -96,7 +110,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   Future<void> boot() async {
     try {
-      engine = widget.engine ?? await Bridge.start();
+      engine = widget.engine ?? (widget.mobile ? MobileBridge() : await Bridge.start());
       final data = await engine!.call('load') as Json?;
       status = await engine!.call('status') as Json;
       if (!mounted) return;
@@ -104,15 +118,22 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         groups.addAll((data['groups'] as List<dynamic>).cast<Json>());
         selected = data['selected'] as String? ?? '';
         theme = data['theme'] as String? ?? 'system'; mode = data['mode'] as String? ?? 'auto';
-        ua = data['ua'] as String? ?? ''; pingMode = data['pingMode'] as String? ?? 'tcp';
+        ua = data['ua'] as String? ?? ''; pingMode = data['pingMode'] as String? ?? 'auto';
         testUrl = data['testUrl'] as String? ?? testUrl;
         autoSelect = data['autoSelect'] == true; autoConnect = data['autoConnect'] == true;
+        if (widget.mobile) { if(mode!='auto' && mode!='tun') mode='auto'; if(pingMode=='get') pingMode='head'; }
         widget.theme(theme);
       }
       poll = Timer.periodic(const Duration(seconds: 1), (_) async {
-        if (!mounted || busy || exiting) return;
-        try { final s = await engine!.call('status') as Json; if (mounted && !busy) setState(() => status = s); } catch (_) { /* Do not interrupt editing on an isolated polling error. */ }
+        if (!mounted || busy || exiting || polling || !connected) return;
+        polling = true;
+        try { final s = await engine!.call('status') as Json;
+          if (mounted && !busy && !mapEquals(status,s)) {setState(() => status=s); updateTray();}
+        } catch (_) { /* Preserve the last reported status. */ }
+        finally {polling=false;}
       });
+      tray.listen(onTray);
+      updateTray();
     } catch (e) { startupError = clean(e); }
     if (!mounted) return;
     setState(() => loading = false);
@@ -123,12 +144,44 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   String clean(Object e) => e.toString().replaceFirst(RegExp(r'^(Bad state|FormatException|TimeoutException):\s*'), '');
   void notice(String text) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text))); }
-  void change(VoidCallback action) {
+  void change(VoidCallback action, {bool structural = true}) {
     if (!mounted) return;
-    setState(action);
+    setState(() {action(); if (structural) visibleCache=null;});
     if (engine == null || startupError != null) return;
-    final state = jsonDecode(jsonEncode({'groups': groups, 'selected': selected, 'theme': theme, 'mode': mode, 'autoSelect': autoSelect, 'autoConnect': autoConnect, 'ua': ua, 'pingMode': pingMode, 'testUrl': testUrl})) as Json;
-    writes = writes.then((_) async { try { await engine!.call('save', state); } catch (e) { notice(clean(e)); } });
+    dirty = true;
+    saveTimer?.cancel();
+    saveTimer = Timer(const Duration(milliseconds: 220),flushSave);
+    updateTray();
+  }
+  void flushSave() {
+    saveTimer?.cancel();
+    if (!dirty || engine==null) return;
+    dirty=false;
+    // Queue a single bridge invocation; Bridge encodes large snapshots on an isolate.
+    writes = writes.then((_) async {
+      final state = <String,dynamic>{'groups':groups,'selected':selected,'theme':theme,'mode':mode,
+        'autoSelect':autoSelect,'autoConnect':autoConnect,'ua':ua,'pingMode':pingMode,'testUrl':testUrl};
+      try { await engine!.call('save',state); } catch(e) { notice(clean(e)); }
+    });
+  }
+  ValueNotifier<({Quality? result,bool pending})> metric(String id) => quality.putIfAbsent(id,()=>ValueNotifier((result:null,pending:false)));
+  void updateTray() {
+    if (!tray.enabled || widget.engine!=null) return;
+    final choice=current;
+    tray.update({'connected':connected, 'name':choice?['name']??'Сервер не выбран','mode':mode,'routing':groupFor(selected)?['routing']!=false,
+      'groups':[for(final g in groups) if(servers(g).isNotEmpty) {'name':g['name'],'servers':[for(final s in servers(g)) {'id':s['id'],'name':s['name'],'selected':s['id']==selected}]}]});
+  }
+  Future<dynamic> onTray(String action, dynamic value) async {
+    if (!mounted) return null;
+    switch(action) {
+      case 'toggle': await toggle();
+      case 'select': if (busy) return null; if (connected) {final s=await engine!.call('disconnect') as Json;if(!mounted)return null;setState(()=>status=s);} change(()=>selected=value as String,structural:false);
+      case 'mode': if (!busy) change(()=>mode=value as String,structural:false);
+      case 'routing': final g=groupFor(selected);if(g!=null) await groupAction(g,'routing');
+      case 'import': await importDialog(group:groupFor(selected));
+      case 'exit': await didRequestAppExit();
+    }
+    return null;
   }
 
   Future<String?> prompt(String title, String label, {String initial = '', int lines = 1}) async {
@@ -154,7 +207,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   Future<void> importDialog({Json? group, Json? replace}) async {
     if (engine == null || startupError != null) return;
     final type = await showDialog<String>(context: context, builder: (ctx) => SimpleDialog(title: Text(replace == null ? 'Добавить серверы' : 'Заменить профиль'), children: [
-      for (final (kind,icon,label) in [('text',Icons.content_paste,'Вставить ссылку, TXT или JSON'),('file',Icons.description_outlined,'Открыть файл JSON / TXT / OVPN'),('qr',Icons.qr_code_2,'Открыть изображение QR'),('url',Icons.link,'Открытая HTTPS-подписка')])
+      for (final (kind,icon,label) in [('text',Icons.content_paste,'Вставить ссылку, TXT или JSON'),('file',Icons.description_outlined,widget.mobile?'Открыть файл JSON / TXT':'Открыть файл JSON / TXT / OVPN'),('qr',Icons.qr_code_2,'Открыть изображение QR'),('url',Icons.link,'Открытая HTTPS-подписка')])
         SimpleDialogOption(onPressed: () => Navigator.pop(ctx,kind), child: ListTile(leading: Icon(icon), title: Text(label), contentPadding: EdgeInsets.zero)),
     ]));
     if (!mounted || type == null) return;
@@ -162,7 +215,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       String? text;
       var ovpn=false;
       if (type == 'file' || type == 'qr') {
-        final file = await openFile(acceptedTypeGroups: [XTypeGroup(label: type=='file'?'Профили Xray и OpenVPN':'Изображения', extensions: type=='file'?['json','txt','ovpn']:['png','jpg','jpeg','bmp'])]);
+        final file = await openFile(acceptedTypeGroups: [XTypeGroup(label: type=='file'?'Профили Xray и OpenVPN':'Изображения', extensions: type=='file'?['json','txt',if(!widget.mobile)'ovpn']:['png','jpg','jpeg','bmp'])]);
         if (file == null) return;
         if (await file.length() > (type == 'qr' ? 10*1024*1024 : 2*1024*1024)) throw const FormatException('Файл слишком большой.');
         ovpn=file.name.toLowerCase().endsWith('.ovpn');
@@ -188,7 +241,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       change(() {
         final target = group ?? {'id':id(),'name':'Мои серверы','routing':true,'open':true,'servers':<dynamic>[]};
         if (group == null) groups.add(target);
-        if (replace != null) { final key=replace['id'] as String; replace..clear()..addAll(profiles.single)..['id']=key; delays.remove(key); }
+        if (replace != null) { final key=replace['id'] as String; replace..clear()..addAll(profiles.single)..['id']=key; metric(key).value=(result:null,pending:false); }
         else {
           if (isUrl && target['subscription'] != text) {
             for (final old in servers(target).cast<Json>()) { old.remove('subscribed'); }
@@ -204,50 +257,101 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     } catch (e) { notice(clean(e)); }
   }
 
-  Future<int?> measure(Json s, {bool quiet=false, bool forceTcp=false}) async {
+  Future<Quality?> measure(Candidate candidate, {String? method, int attempts=3, bool quiet=false, ScanTicket? ticket}) async {
+    final s=candidate.server;
     final key=s['id'] as String;
-    if (!mounted || checking.contains(key)) return null;
-    setState(() => checking.add(key));
+    final n=metric(key);
+    if (!mounted || n.value.pending || ticket?.cancelled==true) return null;
+    n.value=(result:n.value.result,pending:true);
+    final selectedMethod=method??probeMethod(s,pingMode);
     try {
-      final method = forceTcp ? 'tcp' : (s['protocol']=='openvpn' && (pingMode=='get' || pingMode=='head') ? 'icmp' : pingMode);
-      final result=await engine!.call('ping',{'host':s['host'],'port':s['port'],'method':method,'url':testUrl,'config':s['config'],'routing':groupFor(key)?['routing'] != false}) as Json;
-      if (mounted) setState(() => delays[key]=result['ms'] as int?);
-      return result['ms'] as int?;
-    } catch (e) { if (!quiet) notice(clean(e)); return null; }
-    finally { if (mounted) setState(() => checking.remove(key)); }
+      final body=<String,dynamic>{'host':s['host'],'port':s['port'],'method':selectedMethod,'url':testUrl,'attempts':attempts,
+        if(proxyMethods.contains(selectedMethod)) 'config':s['config'], 'routing':candidate.group['routing']!=false};
+      final e=engine!;
+      final raw=(e is Bridge ? await e.request('ping',body,cancel:ticket?.stop) : await e.call('ping',body)) as Json;
+      if (!mounted || ticket?.cancelled==true) return null;
+      final result=Quality.read(raw);
+      n.value=(result:result,pending:false);
+      if (!quiet) notice(result.median==null?'${s['name']} · ${result.reason.isEmpty?'нет ответа':result.reason}':'${s['name']} · ${result.median} мс · ${result.successful}/${result.samples.length} ответов');
+      return result;
+    } catch(e) {
+      if (mounted && ticket?.cancelled!=true) {
+        n.value=(result:Quality(samples:List<int?>.filled(attempts,null),elapsed:0,method:selectedMethod,reason:clean(e)),pending:false);
+        if(!quiet) notice(clean(e));
+      }
+      return null;
+    } finally { if (mounted && n.value.pending) n.value=(result:n.value.result,pending:false); }
   }
-  Future<void> groupPing(Json g) async {
-    final list = servers(g).cast<Json>().toList();
-    if (list.isEmpty) { notice('В группе пока нет серверов.'); return; }
-    var next=0, ok=0;
-    await Future.wait(List.generate(4, (_) async { while (mounted && next<list.length) { if (await measure(list[next++],quiet:true)!=null) ok++; } }));
-    notice('Проверено: ${list.length} · ответили: $ok');
+  Future<List<({Candidate candidate, Quality value})>> runScan(List<({Candidate candidate,String method})> jobs, ScanTicket ticket, String label, {int attempts=3}) async {
+    var done=0;
+    final results=<({Candidate candidate,Quality value})>[];
+    if (mounted) scan.value=(label:label,done:0,total:jobs.length);
+    Future<void> run(({Candidate candidate,String method}) item) async {
+      final result=await measure(item.candidate,method:item.method,ticket:ticket,quiet:true,attempts:attempts);
+      if (!mounted || ticket.cancelled) return;
+      done++;
+      if (result!=null && result.successful>0) results.add((candidate:item.candidate,value:result));
+      scanPaint ??=Timer(const Duration(milliseconds:100),(){scanPaint=null;if(mounted && !ticket.cancelled && scanTicket==ticket) scan.value=(label:label,done:done,total:jobs.length);});
+    }
+    await Future.wait([scanPool(jobs.where((j)=>!proxyMethods.contains(j.method)).toList(),32,ticket,run),
+      scanPool(jobs.where((j)=>proxyMethods.contains(j.method)).toList(),widget.mobile?1:6,ticket,run)]);
+    scanPaint?.cancel();scanPaint=null;
+    results.sort((a,b){final cmp=a.value.compare(b.value);return cmp!=0?cmp:(a.candidate.server['id'] as String).compareTo(b.candidate.server['id'] as String);});
+    return results;
   }
-
+  Iterable<Candidate> candidates(Iterable<Json> selectedGroups) sync* {
+    for(final g in selectedGroups) { for(final s in servers(g).cast<Json>()) {yield (group:g,server:s);} }
+  }
+  Future<void> groupPing([Json? g]) async {
+    if (scanTicket!=null || busy) {notice('Проверка уже идёт.');return;}
+    final list=candidates(g==null?groups:[g]).toList();
+    if (list.isEmpty) { notice('Нет серверов для проверки.'); return; }
+    final ticket=ScanTicket();scanTicket=ticket;
+    try {
+      final replies=await runScan([for(final c in list) (candidate:c,method:probeMethod(c.server,pingMode))],ticket,'Проверка доступности');
+      if (!ticket.cancelled) notice('Ответили ${replies.length} из ${list.length} серверов');
+    } finally {if(scanTicket==ticket) scanTicket=null; if(mounted) scan.value=null;}
+  }
+  bool compatible(Candidate c) => c.server['protocol']=='openvpn' ? !widget.mobile && (mode=='auto'||mode=='openvpn') : mode!='openvpn';
   Future<void> toggle() async {
     if (busy || engine == null || startupError != null) return;
+    if (scanTicket!=null) {notice('Дождитесь проверки или отмените её.');return;}
     if (!connected && current == null && (!autoSelect || all.isEmpty)) { notice('Сначала импортируйте и выберите сервер.'); return; }
     setState(() => busy = true);
+    ScanTicket? ticket;
     try {
-      if (connected) { final s=await engine!.call('disconnect') as Json; if (mounted) setState(() => status=s); return; }
-      if (status['installed'] != true && current?['protocol'] != 'openvpn') {
-        if (!await confirm('Установить Xray?', 'Orbit скачает закреплённую версию Xray из официального репозитория и проверит контрольную сумму.')) return;
-        final s=await engine!.call('install') as Json; if (!mounted) return; setState(() => status=s);
-      }
+      if (connected) { final s=await engine!.call('disconnect') as Json; if (mounted) {setState(() => status=s);updateTray();} return; }
       var server=current;
       if (autoSelect) {
-        final candidates=(groupFor(selected)==null ? all : servers(groupFor(selected)!).cast<Json>()).take(16).toList();
-        var index=0; int? best;
-        await Future.wait(List.generate(4, (_) async { while (mounted && index<candidates.length) { final candidate=candidates[index++]; final result=await measure(candidate,quiet:true,forceTcp:true); if (result!=null && (best==null || result<best!)) { best=result; server=candidate; } } }));
-        if (best==null) throw StateError('Автовыбор: ни один проверенный сервер не ответил по TCP. Выберите сервер вручную.');
+        final list=candidates(groups).where(compatible).toList();
+        if(list.isEmpty) throw StateError('Нет профилей для выбранного режима.');
+        ticket=ScanTicket();scanTicket=ticket;
+        final ranked=await runScan([for(final c in list) (candidate:c,method:probeMethod(c.server,'auto'))],ticket,'Автовыбор · все группы');
+        if (ticket.cancelled || !mounted) return;
+        if (ranked.isEmpty) throw StateError('Ни один совместимый сервер не ответил.');
+        final openvpn=ranked.where((r)=>r.candidate.server['protocol']=='openvpn' && r.value.successful>=2).firstOrNull;
+        final winners=ranked.where((r)=>r.candidate.server['protocol']!='openvpn' && r.value.successful>=2).take(8).toList();
+        if(winners.isNotEmpty && status['installed']!=true && openvpn==null) await ensureCore();
+        final verified=status['installed']==true && winners.isNotEmpty ? await runScan([for(final r in winners) (candidate:r.candidate,method:'get')],ticket,'Автовыбор · через Xray') : <({Candidate candidate,Quality value})>[];
+        if (ticket.cancelled || !mounted) return;
+        final best=verified.where((r)=>r.value.successful>=2).firstOrNull;
+        if(best==null && openvpn==null) throw StateError('Ни один сервер не подтвердил минимум два стабильных ответа.');
+        server=(best??openvpn!).candidate.server;
+        if(groupFor(server['id'] as String)==null) throw StateError('Профиль изменился во время проверки.');
+        notice('Автовыбор: ${server['name']} · ${(best??openvpn!).value.median} мс');
       }
       if (server == null || !mounted) return;
-      final target = server!;
-      final key=target['id'] as String;
-      final result=await engine!.call('connect',{'id':key,'config':target['config'],'routing':groupFor(key)?['routing'] != false,'mode':mode}) as Json;
-      if (mounted) change(() { selected=key; status=result['status'] as Json; });
+      if (server['protocol']!='openvpn' && status['installed']!=true && !await ensureCore()) return;
+      if (!mounted) return;
+      final key=server['id'] as String;
+      final result=await engine!.call('connect',{'id':key,'config':server['config'],'routing':groupFor(key)?['routing'] != false,'mode':mode}) as Json;
+      if (mounted) change(() { selected=key; status=result['status'] as Json; },structural:false);
     } catch (e) { notice(clean(e)); }
-    finally { if (mounted) setState(() => busy=false); }
+    finally { if(ticket!=null && scanTicket==ticket) scanTicket=null; if (mounted) {scan.value=null;setState(() => busy=false);} }
+  }
+  Future<bool> ensureCore() async {
+    if (!await confirm('Установить Xray?', 'Orbit скачает закреплённую версию Xray и проверит контрольную сумму.')) return false;
+    final s=await engine!.call('install') as Json;if (!mounted) return false;setState(() => status=s);return true;
   }
 
   Future<void> refresh(Json group) async {
@@ -304,7 +408,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final list=servers(g); final idx=list.indexOf(s);
     final locked=status['active']==s['id'];
     switch (action) {
-      case 'ping': await measure(s);
+      case 'ping': await measure((group:g,server:s));
       case 'rename': final name=await prompt('Переименовать сервер','Название',initial:s['name'] as String); if (name!=null && name.isNotEmpty) change(() => s['name']=name);
       case 'replace': if (locked) {notice('Сначала отключите сервер.'); return;} await importDialog(group:g,replace:s);
       case 'up': if (idx>0) change(() => list.insert(idx-1,list.removeAt(idx)));
@@ -318,91 +422,117 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     }
   }
 
-  Widget spaced(Widget w) => Padding(padding: const EdgeInsets.only(bottom: 14), child:w);
   Widget menuItem(String key,IconData icon,String title) => _SideItem(icon:icon,label:title,active:page==key,onTap:()=>setState(()=>page=key));
-  Widget caption(String text) => Text(text,style:TextStyle(color:secondary,fontSize:12,fontWeight:FontWeight.w700,letterSpacing:1.2));
+  Widget caption(String text) => Text(text,style:TextStyle(color:secondary,fontSize:11,fontWeight:FontWeight.w800,letterSpacing:1.45));
   Widget heading(String title,String subtitle) => Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-    Text(title,style:TextStyle(fontSize:32,fontWeight:FontWeight.w800,letterSpacing:-1.1,color:colors.onSurface)),
-    const SizedBox(height:4),Text(subtitle,style:TextStyle(fontSize:14,color:secondary)),
+    Text(title,style:TextStyle(fontSize:38,fontWeight:FontWeight.w800,letterSpacing:-1.8,color:colors.onSurface)),
+    const SizedBox(height:2),Text(subtitle,style:TextStyle(fontSize:14,color:secondary)),
   ]);
-  Widget sidebar() => Container(width:205, decoration:BoxDecoration(color:surface,border:Border(right:BorderSide(color:colors.outlineVariant.withValues(alpha:.55)))),padding:const EdgeInsets.fromLTRB(15,24,15,18),child:Column(children:[
-    Padding(padding:const EdgeInsets.only(left:7,bottom:36),child:Row(children:[const _Logo(), const SizedBox(width:10),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('Orbit VPN',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:19,fontWeight:FontWeight.w800,color:colors.onSurface)),Text('Сетевой клиент',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:secondary,fontSize:11))]))])),
-    Align(alignment:Alignment.centerLeft,child:Padding(padding:const EdgeInsets.only(left:12,bottom:10),child:caption('ПРОСТРАНСТВО'))),
-    menuItem('servers',Icons.dns_outlined,'Серверы'),
-    menuItem('settings',Icons.settings_outlined,'Настройки'),
+  Widget sidebar() => Container(width:210,color:const Color(0xff10192a),padding:const EdgeInsets.fromLTRB(16,28,16,24),child:Column(children:[
+    Padding(padding:const EdgeInsets.only(left:4,bottom:38),child:Row(children:[const _Logo(),const SizedBox(width:10),const Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('Orbit VPN',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:19,fontWeight:FontWeight.w800,color:Colors.white)),Text('Сетевой клиент',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:Color(0xff96a9c7),fontSize:11))]))])),
+    const Align(alignment:Alignment.centerLeft,child:Padding(padding:EdgeInsets.only(left:12,bottom:10),child:Text('УПРАВЛЕНИЕ',style:TextStyle(color:Color(0xff9aacc9),fontSize:10,fontWeight:FontWeight.w800,letterSpacing:1.7)))),
+    menuItem('servers',Icons.dns_outlined,'Серверы'),const SizedBox(height:5),
+    menuItem('settings',Icons.settings_outlined,'Настройки'),const SizedBox(height:5),
     menuItem('about',Icons.info_outline,'О программе'),
     const Spacer(),
-    const Divider(height:20),
-    Row(children:[const SizedBox(width:10),Icon(Icons.desktop_windows_outlined,size:16,color:secondary),const SizedBox(width:9),Expanded(child:Text('Windows · 0.1',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:secondary,fontSize:12)))]),
+    const Divider(height:24,color:Color(0xff28374e)),
+    const Row(children:[SizedBox(width:7),Icon(Icons.desktop_windows_outlined,size:15,color:Color(0xff97aed0)),SizedBox(width:9),Expanded(child:Text('Windows · Orbit 0.2',overflow:TextOverflow.ellipsis,style:TextStyle(color:Color(0xffa9b9d0),fontSize:11)))]),
   ]));
-  Widget panel(Widget child,{EdgeInsetsGeometry? padding}) => Container(decoration:BoxDecoration(color:surface,borderRadius:BorderRadius.circular(19),border:Border.all(color:colors.outlineVariant.withValues(alpha:.6))),padding:padding,child:child);
-  List<(String, String)> groupActions(Json g) => [('add','Добавить серверы'), if(g['subscription']!=null) ...[('refresh','Обновить подписку'),('copy','Копировать URL')],('rename','Переименовать'),('agent','User-Agent группы'),('routing',g['routing']==false?'Включить маршрутизацию':'Выключить маршрутизацию'),('up','Переместить выше'),('down','Переместить ниже'),('clear','Очистить группу'),('delete','Удалить группу')];
-  Widget pop(List<(String,String)> commands,ValueChanged<String> action) => PopupMenuButton<String>(tooltip:'Действия',onSelected:action,itemBuilder:(_)=>[for(final (id,title) in commands) PopupMenuItem(value:id,child:Text(title))]);
-  Widget tag(String text,{Color? hue}) { final c=hue??colors.primary;return Container(padding:const EdgeInsets.symmetric(horizontal:9,vertical:4),decoration:BoxDecoration(color:c.withValues(alpha:.1),borderRadius:BorderRadius.circular(20)),child:Text(text,style:TextStyle(color:c,fontSize:11,fontWeight:FontWeight.w700))); }
+  Widget panel(Widget child,{EdgeInsetsGeometry? padding}) => Container(decoration:BoxDecoration(color:surface,borderRadius:BorderRadius.circular(16),border:Border.all(color:colors.outlineVariant.withValues(alpha:.58))),padding:padding,child:child);
+  List<(String,String)> groupActions(Json g) => [('add','Добавить серверы'),if(g['subscription']!=null)...[('refresh','Обновить подписку'),('copy','Копировать URL')],('rename','Переименовать'),('agent','User-Agent группы'),('routing',g['routing']==false?'Включить маршрутизацию':'Выключить маршрутизацию'),('up','Переместить выше'),('down','Переместить ниже'),('clear','Очистить группу'),('delete','Удалить группу')];
+  Widget pop(List<(String,String)> commands,ValueChanged<String> action) => PopupMenuButton<String>(padding:EdgeInsets.zero,tooltip:'Действия',onSelected:action,itemBuilder:(_)=>[for(final (id,title) in commands) PopupMenuItem(value:id,child:Text(title))]);
+  Widget tag(String text,{required Color hue,Color? background}) => Container(padding:const EdgeInsets.symmetric(horizontal:9,vertical:5),decoration:BoxDecoration(color:background??hue.withValues(alpha:.13),borderRadius:BorderRadius.circular(7)),child:Text(text,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:hue,fontSize:11,fontWeight:FontWeight.w800)));
+  Widget latency(String id) => ValueListenableBuilder(valueListenable:metric(id),builder:(context,state,_) {
+    final result=state.result;
+    if(state.pending) return const Tooltip(message:'Идёт проверка',child:Padding(padding:EdgeInsets.all(7),child:SizedBox.square(dimension:14,child:CircularProgressIndicator(strokeWidth:2))));
+    if(result==null) return Text('—',style:TextStyle(color:secondary));
+    final ms=result.median;
+    return Tooltip(message:result.detail,child:tag(ms==null?'Нет ответа':'$ms мс',hue:ms==null?colors.error:dark?const Color(0xff8ae2cd):const Color(0xff117358)));
+  });
   Widget serverRow(Json g,Json s) {
     final key=s['id'] as String;
     final active=key==selected;
-    return Material(color:active?colors.primary.withValues(alpha:.085):Colors.transparent,child:InkWell(
-      onTap:()=>change(()=>selected=key),
-      child:Padding(padding:const EdgeInsets.fromLTRB(14,6,5,6),child:Row(children:[
-        Container(width:33,height:33,decoration:BoxDecoration(color:colors.primary.withValues(alpha:.09),borderRadius:BorderRadius.circular(9)),child:Icon(Icons.language_rounded,size:18,color:colors.primary)),const SizedBox(width:10),
-        Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(s['name'] as String,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w700)),
-          Text('${s['protocol']} / ${s['network']} / ${s['security']}'.toUpperCase(),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:10.5,color:secondary,letterSpacing:.45))])),
-        if (checking.contains(key)) const SizedBox(width:15,height:15,child:CircularProgressIndicator(strokeWidth:2))
-        else if(delays.containsKey(key)) tag(delays[key]==null?'Нет ответа':'${delays[key]} мс',hue:dark?null:const Color(0xff127863)),
+    return Material(key:ValueKey('server-$key'),color:active?(dark?const Color(0xff283c62):const Color(0xffe9f0ff)):surface,child:InkWell(
+      onTap:()=>change(()=>selected=key,structural:false),
+      child:Container(decoration:BoxDecoration(border:Border(bottom:BorderSide(color:colors.outlineVariant.withValues(alpha:.36)),left:BorderSide(color:active?colors.primary:Colors.transparent,width:3))),padding:const EdgeInsets.fromLTRB(13,0,6,0),child:Row(children:[
+        Container(width:34,height:34,decoration:BoxDecoration(color:colors.primary.withValues(alpha:.1),borderRadius:BorderRadius.circular(9)),child:Icon(active?Icons.radio_button_checked:Icons.language_rounded,size:17,color:colors.primary)),const SizedBox(width:10),
+        Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[Text(s['name'] as String,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w700,fontSize:14)),const SizedBox(height:2),Text('${s['protocol']}  ·  ${s['network']}  ·  ${s['security']}'.toUpperCase(),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:10,color:secondary,letterSpacing:.5))])),
+        const SizedBox(width:5),latency(key),
         pop([('ping','Проверить пинг'),('rename','Переименовать'),('replace','Заменить'),('up','Выше'),('down','Ниже'),if(groups.length>1) ('move','В другую группу'),('delete','Удалить')],(action)=>unawaited(serverAction(g,s,action))),
       ])),
     ));
   }
-  Widget groupTile(Json g) {
-    final found=servers(g).cast<Json>().where((s)=>'${s['name']} ${s['host']} ${s['protocol']}'.toLowerCase().contains(query)).toList();
-    final expanded=g['open']!=false || query.isNotEmpty;
-    return panel(ClipRRect(borderRadius:BorderRadius.circular(18),child:Column(children:[
-      ListTile(horizontalTitleGap:9,contentPadding:const EdgeInsets.only(left:4,right:4),
-        leading:IconButton(tooltip:expanded?'Свернуть':'Развернуть',icon:Icon(expanded?Icons.keyboard_arrow_down:Icons.chevron_right),onPressed:()=>change(()=>g['open']=!expanded)),
-        title:Text(g['name'] as String,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w800)),
-        subtitle:Text('${servers(g).length} · ${g['routing']==false?'Без правил':'С правилами'}',style:TextStyle(color:secondary,fontSize:11)),
-        trailing:Row(mainAxisSize:MainAxisSize.min,children:[IconButton(tooltip:'Добавить сервер',onPressed:()=>importDialog(group:g),icon:const Icon(Icons.add,size:19)),IconButton(tooltip:'Пинг группы',onPressed:() => groupPing(g),icon:const Icon(Icons.speed,size:19)),pop(groupActions(g),(action)=>unawaited(groupAction(g,action)))])),
-      if(expanded) ...[const Divider(height:1),if(found.isEmpty) Padding(padding:const EdgeInsets.all(17),child:Text(query.isEmpty?'Добавьте первый сервер':'Серверы не найдены',style:TextStyle(color:secondary))),
-        if (found.isNotEmpty) ConstrainedBox(constraints:const BoxConstraints(maxHeight:420),child:ListView.separated(shrinkWrap:true,primary:false,physics:const ClampingScrollPhysics(),itemCount:found.length,separatorBuilder:(_,__)=>const Divider(height:1),itemBuilder:(_,i)=>serverRow(g,found[i]))),
-      ],
-    ])));
+  Widget groupRow(Json g) {
+    final open=g['open']!=false || query.isNotEmpty;
+    return Material(color:dark?const Color(0xff20304a):const Color(0xffe5ecf9),borderRadius:BorderRadius.circular(9),child:Row(children:[
+      IconButton(tooltip:open?'Свернуть':'Развернуть',onPressed:()=>change(()=>g['open']=g['open']==false),icon:Icon(open?Icons.keyboard_arrow_down:Icons.chevron_right)),
+      Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisAlignment:MainAxisAlignment.center,children:[
+        Text(g['name'] as String,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:14,fontWeight:FontWeight.w800)),
+        Text('${servers(g).length} · ${g['routing']==false?'Без правил':'С правилами'}',style:TextStyle(color:secondary,fontSize:11)),
+      ])),
+      IconButton(tooltip:'Добавить сервер',onPressed:()=>importDialog(group:g),icon:const Icon(Icons.add,size:19)),
+      IconButton(tooltip:'Пинг группы',onPressed:()=>groupPing(g),icon:const Icon(Icons.speed,size:19)),
+      pop(groupActions(g),(action)=>unawaited(groupAction(g,action))),
+    ]));
   }
-  Widget listPanel() => Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-    Row(children:[Expanded(child:TextField(controller:search,onChanged:(s)=>setState(()=>query=s.trim().toLowerCase()),decoration:InputDecoration(isDense:true,filled:true,fillColor:surface,prefixIcon:const Icon(Icons.search,size:21),hintText:'Найти сервер или группу'))),const SizedBox(width:9),Tooltip(message:'Импортировать профиль',child:FilledButton.tonal(onPressed:()=>importDialog(),style:FilledButton.styleFrom(minimumSize:const Size(50,49),padding:EdgeInsets.zero),child:const Icon(Icons.file_upload_outlined)))]),
-    const SizedBox(height:19),
-    Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[caption('ГРУППЫ · ${groups.length}'),TextButton.icon(onPressed:addGroup,icon:const Icon(Icons.add,size:17),label:const Text('Новая группа'))]),
-    const SizedBox(height:4),
-    if(groups.isEmpty) panel(Padding(padding:const EdgeInsets.symmetric(vertical:35,horizontal:18),child:Center(child:Column(children:[
-      Icon(Icons.layers_outlined,size:34,color:colors.primary),const SizedBox(height:13),const Text('Здесь будут ваши группы',style:TextStyle(fontWeight:FontWeight.w800,fontSize:16)),const SizedBox(height:6),Text('Создайте группу или импортируйте профиль.',textAlign:TextAlign.center,style:TextStyle(color:secondary)),const SizedBox(height:13),OutlinedButton.icon(onPressed:addGroup,icon:const Icon(Icons.create_new_folder_outlined),label:const Text('Создать группу')),
-    ])))),
-    for (final g in groups.where((g)=>query.isEmpty || (g['name'] as String).toLowerCase().contains(query) || servers(g).any((s)=>'${s['name']} ${s['host']} ${s['protocol']}'.toLowerCase().contains(query)))) spaced(groupTile(g)),
+  List<({Json group,Json? server})> visibleRows() => visibleCache??= [for(final g in groups) ..._rows(g)];
+  Iterable<({Json group,Json? server})> _rows(Json g) sync* {
+    final groupMatch=query.isEmpty||(g['name'] as String).toLowerCase().contains(query);
+    final items=groupMatch?servers(g).cast<Json>():servers(g).cast<Json>().where((s)=>'${s['name']} ${s['host']} ${s['protocol']}'.toLowerCase().contains(query)).toList();
+    if(!groupMatch && items.isEmpty) return;
+    yield (group:g,server:null);
+    if(g['open']!=false || query.isNotEmpty) {for(final s in items) {yield (group:g,server:s);}}
+  }
+  Widget scanStatus() => ValueListenableBuilder(valueListenable:scan,builder:(context,value,_){
+    if(value==null)return const SizedBox.shrink();
+    return Padding(padding:const EdgeInsets.only(top:12),child:panel(Padding(padding:const EdgeInsets.fromLTRB(12,4,5,7),child:Column(children:[
+      Row(children:[const Icon(Icons.sensors,size:18),const SizedBox(width:8),Expanded(child:Text(value.label,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w700))),Text('${value.done}/${value.total}',style:TextStyle(color:secondary)),IconButton(tooltip:'Отменить проверку',onPressed:()=>scanTicket?.cancel(),icon:const Icon(Icons.close,size:17))]),
+      LinearProgressIndicator(value:value.total==0?0:value.done/value.total,borderRadius:BorderRadius.circular(3),minHeight:3),
+    ]))));
+  });
+  Widget listHeader() => Column(children:[
+    Row(children:[Expanded(child:TextField(controller:search,onChanged:(s)=>setState((){query=s.trim().toLowerCase();visibleCache=null;}),decoration:InputDecoration(isDense:true,filled:true,fillColor:surface,prefixIcon:const Icon(Icons.search,size:20),hintText:'Найти сервер или группу'))),const SizedBox(width:8),
+      IconButton.filledTonal(tooltip:'Проверить все группы',onPressed:()=>groupPing(),icon:const Icon(Icons.speed,size:21)),
+      const SizedBox(width:5),IconButton.filled(tooltip:'Импортировать профиль',onPressed:()=>importDialog(),icon:const Icon(Icons.add_link_rounded))]),
+    scanStatus(),const SizedBox(height:8),
+    Row(children:[Expanded(child:caption('ГРУППЫ  /  ${groups.length}')),TextButton.icon(onPressed:addGroup,icon:const Icon(Icons.add,size:17),label:const Text('Новая группа'))]),
   ]);
-  String duration() {
-    final ms=status['since'] as int? ?? 0;
-    final secs=(DateTime.now().millisecondsSinceEpoch-ms)~/1000;
-    if (!connected || secs<0) return '00:00:00';
-    return [secs~/3600,secs~/60%60,secs%60].map((x)=>x.toString().padLeft(2,'0')).join(':');
+  Widget emptyList() => panel(Padding(padding:const EdgeInsets.symmetric(vertical:31,horizontal:15),child:Center(child:Column(children:[
+    Icon(Icons.layers_outlined,size:31,color:colors.primary),const SizedBox(height:11),Text(groups.isEmpty?'Здесь будут ваши группы':'Ничего не найдено',style:const TextStyle(fontWeight:FontWeight.w800,fontSize:16)),const SizedBox(height:5),Text(groups.isEmpty?'Создайте группу или импортируйте профиль.':'Попробуйте другой запрос.',textAlign:TextAlign.center,style:TextStyle(color:secondary)),
+  ]))));
+  Widget listBody({Widget? leading}) {
+    final entries=visibleRows();
+    return CustomScrollView(key:const PageStorageKey('server-list'),slivers:[
+      if(leading!=null) SliverToBoxAdapter(child:leading),
+      if(entries.isEmpty) SliverToBoxAdapter(child:emptyList()) else SliverFixedExtentList(itemExtent:56,delegate:SliverChildBuilderDelegate((context,i){final r=entries[i];return r.server==null?groupRow(r.group):serverRow(r.group,r.server!);},childCount:entries.length,addAutomaticKeepAlives:false)),
+      const SliverToBoxAdapter(child:SizedBox(height:20)),
+    ]);
   }
   Widget connectPanel() {
     final s=current;
-    final activeColor=connected?const Color(0xff13836e):colors.primary;
-    return panel(Padding(padding:const EdgeInsets.fromLTRB(20,17,20,21),child:Column(children:[
-      Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[caption('ПОДКЛЮЧЕНИЕ'),tag(connected?(status['mode']=='tun'?'TUN активен':status['mode']=='openvpn'?'OpenVPN активен':'Прокси активен'):'Отключено',hue:activeColor)]),
-      const SizedBox(height:24),
-      Semantics(button:true,label:connected?'Отключиться':'Подключиться',child:Tooltip(message:connected?'Отключиться':'Подключиться',child:InkResponse(onTap:busy?null:toggle,radius:95,child:Container(width:166,height:166,padding:const EdgeInsets.all(12),decoration:BoxDecoration(shape:BoxShape.circle,border:Border.all(color:activeColor.withValues(alpha:.22)),color:activeColor.withValues(alpha:.035)),child:Container(padding:const EdgeInsets.all(11),decoration:BoxDecoration(shape:BoxShape.circle,color:activeColor.withValues(alpha:.09)),child:Container(decoration:BoxDecoration(shape:BoxShape.circle,gradient:LinearGradient(colors:[activeColor,Color.lerp(activeColor,const Color(0xff2d255b),.27)!],begin:Alignment.topLeft,end:Alignment.bottomRight),boxShadow:[BoxShadow(color:activeColor.withValues(alpha:.24),blurRadius:26,offset:const Offset(0,10))]),child:Center(child:busy?const SizedBox(width:31,height:31,child:CircularProgressIndicator(strokeWidth:3,color:Colors.white)):const Icon(Icons.power_settings_new_rounded,size:43,color:Colors.white)))))))),
-      const SizedBox(height:14),Text(connected?'Отключиться':'Подключиться',style:const TextStyle(fontSize:20,fontWeight:FontWeight.w800)),
-      const SizedBox(height:4),Text(connected?duration():s==null?'Сначала добавьте профиль':(s['protocol']=='openvpn'?'Туннель OpenVPN':mode=='tun'?'Туннель TUN · Xray':'Системный прокси · Xray'),style:TextStyle(color:secondary,fontSize:12)),
-      const SizedBox(height:19),const Divider(),const SizedBox(height:8),
-      Row(children:[Icon(Icons.public,color:colors.primary),const SizedBox(width:10),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(s?['name'] as String? ?? 'Сервер не выбран',maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w700)),Text(connected?'Проверьте доступность через пинг':s==null?'Выберите сервер в списке':'Выбранный профиль',style:TextStyle(color:secondary,fontSize:11))])),IconButton(tooltip:'Проверить пинг',onPressed:s==null?null:()=>measure(s),icon:const Icon(Icons.speed))]),
-      if ((status['message'] as String? ?? '').isNotEmpty) Padding(padding:const EdgeInsets.only(top:10),child:Text(status['message'] as String,style:TextStyle(color:colors.error))),
+    final selectedMode=status['mode']??mode;
+    final accent=connected?const Color(0xff8ff2d7):const Color(0xffb4c9ff);
+    final method=selectedMode=='openvpn'||s?['protocol']=='openvpn'?'OpenVPN':selectedMode=='tun'||widget.mobile?'Xray TUN':'Xray Proxy';
+    return DecoratedBox(decoration:const BoxDecoration(borderRadius:BorderRadius.all(Radius.circular(21)),gradient:LinearGradient(begin:Alignment.topLeft,end:Alignment.bottomRight,colors:[Color(0xff243d67),Color(0xff101b30),Color(0xff101e38)])),child:Padding(padding:const EdgeInsets.fromLTRB(18,17,18,18),child:Column(mainAxisSize:MainAxisSize.min,children:[
+      Row(children:[const Expanded(child:Text('ПОДКЛЮЧЕНИЕ',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:Color(0xffb5c5df),fontSize:10,fontWeight:FontWeight.w800,letterSpacing:1.2))),tag(connected?'АКТИВНО':'ОТКЛЮЧЕНО',hue:accent,background:Colors.white10)]),
+      SizedBox(height:155,child:Stack(alignment:Alignment.center,children:[Positioned.fill(child:OrbitArt(online:connected)),
+        Semantics(button:true,label:connected?'Отключиться':'Подключиться',child:Material(color:Colors.transparent,shape:const CircleBorder(),child:InkWell(key:const ValueKey('connection-toggle'),customBorder:const CircleBorder(),onTap:busy?null:toggle,child:Ink(width:86,height:86,decoration:BoxDecoration(shape:BoxShape.circle,gradient:LinearGradient(begin:Alignment.topLeft,end:Alignment.bottomRight,colors:connected?const [Color(0xff46c7aa),Color(0xff146e77)]:const [Color(0xff6689ff),Color(0xff3856cf)]),border:Border.all(color:accent.withValues(alpha:.82))),child:Center(child:busy?const SizedBox.square(dimension:24,child:CircularProgressIndicator(strokeWidth:2.5,color:Colors.white)):const Icon(Icons.power_settings_new_rounded,color:Colors.white,size:36))))),),
+      ])),
+      Text(connected?'Отключиться':'Подключиться',style:const TextStyle(color:Colors.white,fontSize:23,fontWeight:FontWeight.w800,letterSpacing:-.45)),const SizedBox(height:4),
+      if(connected) OrbitClock(since:status['since'] as int? ?? DateTime.now().millisecondsSinceEpoch) else Text(autoSelect?'Автовыбор по всем группам':method,style:const TextStyle(color:Color(0xffbacbe8),fontSize:12)),
+      const SizedBox(height:18),
+      DecoratedBox(decoration:BoxDecoration(color:Colors.white.withValues(alpha:.07),borderRadius:BorderRadius.circular(12),border:Border.all(color:Colors.white10)),child:Padding(padding:const EdgeInsets.fromLTRB(11,6,4,6),child:Row(children:[Icon(Icons.language,color:accent,size:19),const SizedBox(width:9),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(s?['name'] as String? ?? 'Сервер не выбран',maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontWeight:FontWeight.w700,fontSize:13)),Text(s==null?'Импортируйте профиль':method,style:const TextStyle(color:Color(0xffafc1de),fontSize:10))])),IconButton(tooltip:'Проверить пинг',onPressed:s==null?null:(){final g=groupFor(s['id'] as String);if(g!=null) measure((group:g,server:s));},color:accent,icon:const Icon(Icons.speed,size:20))]))),
+      if((status['message'] as String? ?? '').isNotEmpty) Padding(padding:const EdgeInsets.only(top:8),child:Text(status['message'] as String,style:const TextStyle(color:Color(0xffffbaba)))),
     ])));
   }
-  Widget serversPage() => LayoutBuilder(builder:(context,box)=>SingleChildScrollView(padding:EdgeInsets.all(box.maxWidth<620?16:28),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-    heading('Серверы','Управляйте профилями, группами и подключением.'),const SizedBox(height:22),
-    if(box.maxWidth>=770) Row(crossAxisAlignment:CrossAxisAlignment.start,children:[Expanded(flex:6,child:listPanel()),const SizedBox(width:19),Expanded(flex:4,child:connectPanel())])
-    else Column(children:[connectPanel(),const SizedBox(height:20),listPanel()]),
-  ])));
+  Widget serversPage() => LayoutBuilder(builder:(context,box){
+    final desktop=box.maxWidth>=760 && !widget.mobile;
+    final h=heading('Серверы','Профили, группы и состояние сети.');
+    return Padding(padding:EdgeInsets.fromLTRB(desktop?28:16,desktop?23:13,desktop?28:16,0),child:desktop?
+      Column(crossAxisAlignment:CrossAxisAlignment.start,children:[h,const SizedBox(height:16),Expanded(child:Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Expanded(flex:6,child:Column(children:[listHeader(),Expanded(child:listBody())])),const SizedBox(width:20),Expanded(flex:4,child:SingleChildScrollView(child:Column(children:[connectPanel(),const SizedBox(height:10),panel(SwitchListTile(title:const Text('Автовыбор сервера',style:TextStyle(fontSize:13,fontWeight:FontWeight.w700)),subtitle:const Text('Повторные замеры по всем группам',style:TextStyle(fontSize:11)),value:autoSelect,onChanged:busy?null:(s)=>change(()=>autoSelect=s,structural:false)))]))),
+      ]))]):listBody(leading:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[h,const SizedBox(height:12),connectPanel(),const SizedBox(height:10),listHeader()])));
+  });
   Widget choice(String label,String subtitle,String value,Map<String,String> options,ValueChanged<String> onChanged) => ListTile(
     title:Text(label),subtitle:Text(subtitle),trailing:DropdownButton<String>(value:value,items:[for(final e in options.entries) DropdownMenuItem(value:e.key,child:Text(e.value))],onChanged:(s){if(s!=null) onChanged(s);}),
   );
@@ -411,24 +541,24 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     caption('ИНТЕРФЕЙС'),const SizedBox(height:8),
     panel(choice('Тема','Цветовая схема интерфейса',theme,{'system':'Системная','light':'Светлая','dark':'Тёмная'},(s){change(()=>theme=s);widget.theme(s);})),const SizedBox(height:19),
     caption('ПОДКЛЮЧЕНИЕ'),const SizedBox(height:8),
-    panel(Column(children:[choice('Режим','Авто выбирает Proxy или OpenVPN по профилю. TUN и OpenVPN требуют права администратора.',mode,{'auto':'Авто','proxy':'Proxy','tun':'TUN · Xray','openvpn':'OpenVPN'},(s)=>change(()=>mode=s)),const Divider(height:1),
-      SwitchListTile(title:const Text('Автовыбор сервера'),subtitle:const Text('Проверяет по TCP до 16 профилей выбранной группы.'),value:autoSelect,onChanged:(s)=>change(()=>autoSelect=s)),const Divider(height:1),
+    panel(Column(children:[choice('Режим',widget.mobile?'Android использует системный VpnService.':'Авто выбирает Proxy или OpenVPN. TUN и OpenVPN требуют прав администратора.',mode,{'auto':'Авто',if(!widget.mobile)'proxy':'Proxy','tun':'TUN · Xray',if(!widget.mobile)'openvpn':'OpenVPN'},(s)=>change(()=>mode=s)),const Divider(height:1),
+      SwitchListTile(title:const Text('Автовыбор сервера'),subtitle:const Text('Три замера по всем группам. Сравнивает число ответов, задержку и разброс.'),value:autoSelect,onChanged:(s)=>change(()=>autoSelect=s)),const Divider(height:1),
       SwitchListTile(title:const Text('Подключаться при запуске'),subtitle:const Text('Только после установки или поставки Xray.'),value:autoConnect,onChanged:(s)=>change(()=>autoConnect=s)),const Divider(height:1),
       const ListTile(leading:Icon(Icons.info_outline),title:Text('Прокси для отдельных приложений'),subtitle:Text('В этой сборке недоступны. Системный Proxy не охватывает программы, которые его игнорируют.')),
     ])),const SizedBox(height:19),
     caption('ПИНГ И ПОДПИСКИ'),const SizedBox(height:8),
-    panel(Column(children:[choice('Метод проверки','TCP проверяет порт; GET и HEAD проверяют через Xray.',pingMode,{'tcp':'TCP','get':'Proxy GET','head':'Proxy HEAD','icmp':'ICMP'},(s)=>change(()=>pingMode=s)),const Divider(height:1),
+    panel(Column(children:[choice('Метод проверки','Авто: TCP для потоковых протоколов, Xray для Hysteria2 и KCP.',pingMode,{'auto':'Авто','tcp':'TCP',if(!widget.mobile)'get':'Proxy GET','head':'Proxy HEAD','icmp':'ICMP'},(s)=>change(()=>pingMode=s)),const Divider(height:1),
       ListTile(title:const Text('Тестовый HTTPS URL'),subtitle:Text(testUrl,maxLines:1,overflow:TextOverflow.ellipsis),trailing:const Icon(Icons.chevron_right),onTap:() async {final s=await prompt('Тестовый URL','https://…',initial:testUrl); if(s!=null && s.isNotEmpty) change(()=>testUrl=s);}),const Divider(height:1),
       ListTile(title:const Text('User-Agent подписок'),subtitle:Text(ua.isEmpty?'OrbitVPN/0.1':ua,maxLines:1,overflow:TextOverflow.ellipsis),trailing:const Icon(Icons.chevron_right),onTap:() async {final s=await prompt('User-Agent подписок','Пусто — значение по умолчанию',initial:ua); if(s!=null) change(()=>ua=s);}),
     ])),
   ]));
   Widget aboutPage() => SingleChildScrollView(padding:const EdgeInsets.all(24),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-    heading('О программе','Orbit VPN · 0.1'),const SizedBox(height:20),
-    panel(const Column(children:[ListTile(leading:Icon(Icons.security),title:Text('Профили хранятся локально'),subtitle:Text('Не пересылайте свой файл настроек: он может содержать ключи доступа.')),Divider(height:1),ListTile(leading:Icon(Icons.router_outlined),title:Text('Серверы не включены'),subtitle:Text('Добавьте собственный сервер или открытую подписку. Закрытые happ:// подписки не поддерживаются.')),Divider(height:1),ListTile(leading:Icon(Icons.settings_ethernet),title:Text('Windows: Proxy и экспериментальный TUN'),subtitle:Text('Proxy не охватывает программы, игнорирующие системный прокси.'))])),
+    heading('О программе','Orbit VPN · 0.2'),const SizedBox(height:20),
+    panel(const Column(children:[ListTile(leading:Icon(Icons.security),title:Text('Профили хранятся локально'),subtitle:Text('Не пересылайте свой файл настроек: он может содержать ключи доступа.')),Divider(height:1),ListTile(leading:Icon(Icons.router_outlined),title:Text('Серверы не включены'),subtitle:Text('Добавьте собственный сервер или открытую подписку. Закрытые happ:// подписки не поддерживаются.')),Divider(height:1),ListTile(leading:Icon(Icons.settings_ethernet),title:Text('Режимы соединения зависят от платформы'),subtitle:Text('Proxy не охватывает программы, игнорирующие системный прокси.'))])),
   ]));
   @override
   Widget build(BuildContext context) => LayoutBuilder(builder:(context,space){
-    final wide=space.maxWidth>=740;
+    final wide=space.maxWidth>=740 && !widget.mobile && space.maxHeight>=360;
     final body=loading?const Center(child:CircularProgressIndicator()):startupError!=null?Center(child:Padding(padding:const EdgeInsets.all(24),child:Text(startupError!,textAlign:TextAlign.center))):switch(page){'settings'=>settingsPage(),'about'=>aboutPage(),_=>serversPage()};
     return Scaffold(body:SafeArea(child:Row(children:[if(wide)sidebar(),Expanded(child:body)])),bottomNavigationBar:wide?null:NavigationBar(selectedIndex:['servers','settings','about'].indexOf(page),onDestinationSelected:(i)=>setState(()=>page=['servers','settings','about'][i]),destinations:const [NavigationDestination(icon:Icon(Icons.dns_outlined),label:'Серверы'),NavigationDestination(icon:Icon(Icons.settings_outlined),label:'Настройки'),NavigationDestination(icon:Icon(Icons.info_outline),label:'О программе')]));
   });
@@ -442,5 +572,5 @@ class _SideItem extends StatelessWidget {
   const _SideItem({required this.icon,required this.label,required this.active,required this.onTap});
   final IconData icon; final String label; final bool active; final VoidCallback onTap;
   @override
-  Widget build(BuildContext context){final cs=Theme.of(context).colorScheme;return ListTile(dense:true,horizontalTitleGap:10,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(11)),selected:active,selectedTileColor:cs.primary.withValues(alpha:.10),leading:Icon(icon,size:20),title:Text(label,style:TextStyle(fontWeight:active?FontWeight.w800:FontWeight.w600)),onTap:onTap);}
+  Widget build(BuildContext context){return ListTile(dense:true,horizontalTitleGap:10,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(11)),selected:active,selectedTileColor:const Color(0xff2a3e62),leading:Icon(icon,size:20,color:active?const Color(0xffc4d6ff):const Color(0xff8fa7c9)),title:Text(label,style:TextStyle(color:active?Colors.white:const Color(0xffaabbd6),fontWeight:active?FontWeight.w800:FontWeight.w600)),onTap:onTap);}
 }

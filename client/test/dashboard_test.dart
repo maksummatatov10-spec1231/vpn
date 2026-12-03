@@ -1,0 +1,113 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
+import 'package:orbit_vpn/bridge.dart';
+import 'package:orbit_vpn/main.dart';
+import 'package:orbit_vpn/quality.dart';
+
+Json server(String id,String name,{String protocol='vless'}) => {'id':id,'name':name,'host':'node-$id.example.test','port':443,'protocol':protocol,'network':protocol=='hysteria'?'hysteria':'tcp','security':'tls','config':<String,dynamic>{}};
+Json group(String id,String name,List<Json> rows) => {'id':id,'name':name,'routing':true,'open':true,'servers':rows};
+
+class Fixture implements Engine {
+  Fixture(this.groups,{this.theme='light',this.automatic=false});
+  final List<Json> groups;
+  final String theme;
+  final bool automatic;
+  final List<Json> probes=[];
+  String active='';
+  Json get status=>{'active':active,'installed':true,'mode':active.isEmpty?'':'proxy','since':1700000000000};
+  @override
+  Future<dynamic> call(String path,[Json body=const {}]) async {
+    switch(path) {
+      case 'load': return {'groups':groups,'theme':theme,'selected':(groups.first['servers'] as List).first['id'],'autoSelect':automatic};
+      case 'save': return true;
+      case 'status': return status;
+      case 'ping':
+        probes.add(body);
+        final host=body['host'] as String;
+        final a=body['attempts'] as int;
+        final good=host.startsWith('node-b');
+        final values=good?<int?>[41,43,42]:<int?>[10,null,154];
+        return {'samples':values.take(a).toList(),'elapsed':180,'method':body['method']};
+      case 'connect':active=body['id'] as String;return {'status':status};
+      case 'disconnect':active='';return status;
+    }
+  }
+  @override
+  Future<void> close() async {}
+}
+
+void main() {
+  test('Reliability dominates a quick outlier and jitter breaks ties',(){
+    final stable=Quality(samples:[38,39,40],elapsed:130,method:'tcp');
+    final outlier=Quality(samples:[1,null,9],elapsed:50,method:'tcp');
+    final jitter=Quality(samples:[1,35,147],elapsed:200,method:'tcp');
+    expect(stable.compare(outlier),lessThan(0));
+    expect(stable.compare(jitter),lessThan(0));
+    expect(probeMethod(server('q','UDP',protocol:'hysteria'),'auto'),'get');
+  });
+  testWidgets('900 profiles are virtualized; auto checks both groups and validates the winner', (tester) async {
+    final fixture=Fixture([group('a','Первая',[for(var n=0;n<899;n++)server('a$n','Узел $n')]),group('b','Вторая',[server('b','Лучший')])],automatic:true);
+    await tester.binding.setSurfaceSize(const Size(1260,820));
+    addTearDown(()=>tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(OrbitApp(engine:fixture));
+    await tester.pumpAndSettle();
+    final rows=find.byWidgetPredicate((w)=>w.key is ValueKey<String> && (w.key as ValueKey<String>).value.startsWith('server-'));
+    expect(rows.evaluate().length,lessThan(35));
+    await tester.tap(find.byKey(const ValueKey('connection-toggle')));
+    await tester.pumpAndSettle();
+    expect(fixture.probes.where((p)=>p['method']=='tcp').length,900);
+    expect(fixture.probes.where((p)=>p['method']=='get'),isNotEmpty);
+    expect(fixture.active,'b');
+    await tester.pumpWidget(const SizedBox());
+  });
+  testWidgets('Manual check reports milliseconds on the selected row',(tester)async{
+    await tester.binding.setSurfaceSize(const Size(1260,820));
+    addTearDown(()=>tester.binding.setSurfaceSize(null));
+    final fixture=Fixture([group('b','Подписка',[server('b','Нидерланды')])]);
+    await tester.pumpWidget(OrbitApp(engine:fixture));await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Проверить пинг'));await tester.pumpAndSettle();
+    expect(find.text('42 мс'),findsOneWidget);
+    expect(fixture.probes.single['attempts'],3);
+    await tester.pumpWidget(const SizedBox());
+  });
+  for (final (name,size,mobile,theme) in [
+    ('orbit-desktop',const Size(1320,820),false,'light'),
+    ('orbit-phone',const Size(390,844),true,'dark'),
+  ]) {
+    testWidgets('Visual layout $name',(tester) async {
+      await tester.binding.setSurfaceSize(size);
+      addTearDown(()=>tester.binding.setSurfaceSize(null));
+      final capture=Platform.environment['ORBIT_CAPTURE']=='1';
+      if(capture && Platform.isWindows) {
+        await tester.runAsync(() async {
+          final path=File('${Platform.environment['WINDIR']}/Fonts/segoeui.ttf');
+          if(path.existsSync()){ final loader=FontLoader('Segoe UI')..addFont(path.readAsBytes().then(ByteData.sublistView));await loader.load(); }
+        });
+      }
+      final fixture=Fixture([group('a','Европа · Основная',[server('b','Нидерланды'),server('b2','Германия'),server('b3','Франция'),server('b4','Финляндия')]),group('b','Резервные узлы',[server('b5','Швеция'),server('b6','Польша')])],theme:theme);
+      final key=GlobalKey();
+      await tester.pumpWidget(RepaintBoundary(key:key,child:OrbitApp(engine:fixture,mobile:mobile)));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(),isNull);
+      expect(find.byKey(const ValueKey('connection-toggle')),findsOneWidget);
+      if(capture) {
+        await tester.runAsync(() async {
+          final pic=await (key.currentContext!.findRenderObject() as RenderRepaintBoundary).toImage();
+          final bytes=(await pic.toByteData(format:ui.ImageByteFormat.png))!.buffer.asUint8List();pic.dispose();
+          final dir=Directory('build/visuals')..createSync(recursive:true);
+          File('${dir.path}/$name.png').writeAsBytesSync(bytes);
+          final image=img.decodePng(bytes)!;
+          File('${dir.path}/$name.jpg').writeAsBytesSync(img.encodeJpg(img.copyResize(image,width:mobile?320:650),quality:49));
+        });
+      }
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+}

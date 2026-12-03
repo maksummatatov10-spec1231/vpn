@@ -225,50 +225,17 @@ func (a *app) api(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(w, 200, v)
 	case "/api/ping":
-		var p struct {
-			Host        string
-			Port        int
-			Method, URL string
-			Config      obj
-			Routing     bool
-			Mode        string
-		}
-		if e := decode(w, r, importLimit, &p); e != nil || !validHost(p.Host) || p.Port < 1 || p.Port > 65535 {
-			fail(w, errors.New("неверный адрес сервера"))
+		var p probeRequest
+		if e := decode(w, r, importLimit, &p); e != nil {
+			fail(w, e)
 			return
 		}
-		if p.Method == "get" || p.Method == "head" {
-			profile, e := fromConfig(p.Config)
-			if e != nil {
-				fail(w, e)
-				return
-			}
-			ms, e := a.tunnel.proxyPing(r.Context(), profile, p.Routing, strings.ToUpper(p.Method), p.URL)
-			if e != nil {
-				fail(w, e)
-				return
-			}
-			reply(w, 200, obj{"ms": ms})
-			return
-		}
-		if p.Method == "icmp" {
-			ms, e := pingICMP(r.Context(), p.Host)
-			if e != nil {
-				fail(w, e)
-				return
-			}
-			reply(w, 200, obj{"ms": ms})
-			return
-		}
-		start := time.Now()
-		d := net.Dialer{Timeout: 3 * time.Second}
-		c, e := d.DialContext(r.Context(), "tcp", net.JoinHostPort(p.Host, fmt.Sprint(p.Port)))
+		result, e := a.tunnel.probe(r.Context(), p)
 		if e != nil {
-			reply(w, 200, obj{"ms": nil})
+			fail(w, e)
 			return
 		}
-		c.Close()
-		reply(w, 200, obj{"ms": max(1, time.Since(start).Milliseconds())})
+		reply(w, 200, result)
 	case "/api/status":
 		reply(w, 200, a.tunnel.snapshot())
 	case "/api/install":

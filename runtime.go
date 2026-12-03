@@ -11,7 +11,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -370,47 +369,6 @@ func waitTun(ctx context.Context, exited <-chan error) error {
 			}
 		}
 	}
-}
-
-var proxyPingSlots = make(chan struct{}, 4)
-
-func (t *tunnel) proxyPing(ctx context.Context, p Profile, routing bool, method, testURL string) (any, error) {
-	dst, e := url.Parse(testURL)
-	if e != nil || dst.Scheme != "https" || dst.User != nil || !validHost(dst.Hostname()) {
-		return nil, errors.New("для проверки нужен корректный HTTPS URL")
-	}
-	if !t.installed() {
-		return nil, errors.New("сначала установите Xray")
-	}
-	select {
-	case proxyPingSlots <- struct{}{}:
-		defer func() { <-proxyPingSlots }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	cmd, exited, port, e := launchCore(ctx, t.binary(), p, routing, "proxy")
-	if e != nil {
-		return nil, e
-	}
-	defer func() { _ = cmd.Process.Kill(); <-exited }()
-	via, _ := url.Parse("http://127.0.0.1:" + strconv.Itoa(port))
-	transport := &http.Transport{Proxy: http.ProxyURL(via)}
-	defer transport.CloseIdleConnections()
-	c := http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	req, e := http.NewRequestWithContext(ctx, method, dst.String(), nil)
-	if e != nil {
-		return nil, errors.New("некорректный тестовый URL")
-	}
-	start := time.Now()
-	response, e := c.Do(req)
-	if e != nil {
-		return nil, nil
-	}
-	defer response.Body.Close()
-	if response.StatusCode >= 400 {
-		return nil, nil
-	}
-	return max(1, time.Since(start).Milliseconds()), nil
 }
 
 func stopCore(cmd *exec.Cmd, exited <-chan error, mode string) {

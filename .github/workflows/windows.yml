@@ -47,7 +47,25 @@ jobs:
             }
           }
           Run-Flutter @('analyze')
+          $env:ORBIT_CAPTURE = '1'
           Run-Flutter @('test', '--reporter', 'expanded')
+      - name: Upload screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrbitVPN-Visuals
+          path: client/build/visuals/*.png
+          if-no-files-found: error
+      - name: Publish compact render proofs to checks
+        shell: pwsh
+        run: |
+          foreach ($pic in (Get-ChildItem client/build/visuals/*.jpg)) {
+            $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($pic.FullName))
+            for ($i=0; $i -lt $b64.Length; $i+=9000) {
+              $chunk = $b64.Substring($i,[Math]::Min(9000,$b64.Length-$i))
+              Write-Host "::notice title=Render preview::$($pic.BaseName):$i`:$chunk"
+            }
+          }
+
       - name: Compile Flutter Windows release
         working-directory: client
         run: flutter build windows --release
