@@ -50,7 +50,7 @@ OrbitTray::OrbitTray(HWND window, flutter::BinaryMessenger* messenger)
   channel_->SetMethodCallHandler([this](const auto& call, auto response) {
     const auto* map = call.arguments() ? std::get_if<Map>(call.arguments()) : nullptr;
     if (call.method_name() != "state" || !map) {response->NotImplemented();return;}
-    state_ = *map;
+    for (const auto& entry : *map) state_.insert_or_assign(entry.first,entry.second);
     if (registered_) {
       NOTIFYICONDATAW icon{};icon.cbSize=sizeof(icon);icon.hWnd=window_;icon.uID=1;icon.uFlags=NIF_TIP;
       wcscpy_s(icon.szTip,Flag(state_,"connected")?L"Orbit VPN — подключено":L"Orbit VPN — отключено");
@@ -104,7 +104,7 @@ void OrbitTray::Menu() {
         const size_t end=std::min(begin+24,list->size());
         HMENU page=list->size()>24?CreatePopupMenu():section;if(!page)continue;
         for(size_t i=begin;i<end;++i) {const auto* profile=std::get_if<Map>(&(*list)[i]);if(!profile)continue;
-          item(page,Label(Text(*profile,"name")).c_str(),"select",Value(Text(*profile,"id")),Flag(*profile,"selected")?MF_CHECKED:0u);
+          item(page,Label(Text(*profile,"name")).c_str(),"select",Value(Text(*profile,"id")),Text(*profile,"id")==Text(state_,"selected")?MF_CHECKED:0u);
         }
         if(page!=section) Popup(section,page,(std::to_wstring(begin+1)+L"–"+std::to_wstring(end)).c_str());
       }

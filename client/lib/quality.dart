@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'bridge.dart';
 
 class Quality {
@@ -24,10 +22,9 @@ class Quality {
 }
 
 class ScanTicket {
-  final _cancel = Completer<void>();
-  bool get cancelled => _cancel.isCompleted;
-  Future<void> get stop => _cancel.future;
-  void cancel() { if (!cancelled) _cancel.complete(); }
+  final signal=Cancellation();
+  bool get cancelled=>signal.cancelled;
+  void cancel()=>signal.cancel();
 }
 
 typedef Candidate = ({Json group, Json server});

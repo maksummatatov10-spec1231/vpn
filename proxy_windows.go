@@ -183,7 +183,8 @@ func pingICMP(ctx context.Context, host string) (any, error) {
 	}
 	match := regexp.MustCompile(`(?im)[=<]\s*(\d+)\s*ms`).FindSubmatch(b)
 	if len(match) != 2 { // Time units may be localized (for example, Russian Windows).
-		match = regexp.MustCompile(`(?m)\s[=<]\s*(\d+)\D+TTL=`).FindSubmatch(b)
+		match = regexp.MustCompile(`(?im)[=<]\s*(\d{1,5})[^
+\d]{1,12}(?:TTL=|$)`).FindSubmatch(b)
 	}
 	if len(match) != 2 {
 		return nil, nil

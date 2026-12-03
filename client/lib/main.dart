@@ -66,6 +66,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   bool dirty = false, polling = false;
   List<({Json group, Json? server})>? visibleCache;
   final tray = OrbitTray();
+  bool trayProfilesDirty=true;
   final search = TextEditingController();
   String selected = '', page = 'servers', query = '', theme = 'system', mode = 'auto', ua = '', pingMode = 'auto';
   String testUrl = 'https://www.gstatic.com/generate_204';
@@ -146,7 +147,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   void notice(String text) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text))); }
   void change(VoidCallback action, {bool structural = true}) {
     if (!mounted) return;
-    setState(() {action(); if (structural) visibleCache=null;});
+    setState(() {action(); if (structural) { visibleCache=null;trayProfilesDirty=true;}});
     if (engine == null || startupError != null) return;
     dirty = true;
     saveTimer?.cancel();
@@ -169,7 +170,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     if (!tray.enabled || widget.engine!=null) return;
     final choice=current;
     tray.update({'connected':connected, 'name':choice?['name']??'Сервер не выбран','mode':mode,'routing':groupFor(selected)?['routing']!=false,
-      'groups':[for(final g in groups) if(servers(g).isNotEmpty) {'name':g['name'],'servers':[for(final s in servers(g)) {'id':s['id'],'name':s['name'],'selected':s['id']==selected}]}]});
+      'selected':selected, if(trayProfilesDirty) 'groups':[for(final g in groups) if(servers(g).isNotEmpty) {'name':g['name'],'servers':[for(final s in servers(g)) {'id':s['id'],'name':s['name']}]}]});
+    trayProfilesDirty=false;
   }
   Future<dynamic> onTray(String action, dynamic value) async {
     if (!mounted) return null;
@@ -268,10 +270,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       final body=<String,dynamic>{'host':s['host'],'port':s['port'],'method':selectedMethod,'url':testUrl,'attempts':attempts,
         if(proxyMethods.contains(selectedMethod)) 'config':s['config'], 'routing':candidate.group['routing']!=false};
       final e=engine!;
-      final raw=(e is Bridge ? await e.request('ping',body,cancel:ticket?.stop) : await e.call('ping',body)) as Json;
+      final raw=(e is Bridge ? await e.request('ping',body,cancel:ticket?.signal) : await e.call('ping',body)) as Json;
       if (!mounted || ticket?.cancelled==true) return null;
       final result=Quality.read(raw);
       n.value=(result:result,pending:false);
+      if(!quiet && method==null && pingMode=='auto' && selectedMethod=='tcp' && result.successful==0 && status['installed']==true && s['protocol']!='openvpn') {
+        return measure(candidate,method:widget.mobile?'head':'get',attempts:attempts);
+      }
       if (!quiet) notice(result.median==null?'${s['name']} · ${result.reason.isEmpty?'нет ответа':result.reason}':'${s['name']} · ${result.median} мс · ${result.successful}/${result.samples.length} ответов');
       return result;
     } catch(e) {
@@ -325,6 +330,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       if (autoSelect) {
         final list=candidates(groups).where(compatible).toList();
         if(list.isEmpty) throw StateError('Нет профилей для выбранного режима.');
+        if(status['installed']!=true && list.every((c)=>c.server['protocol']!='openvpn') && !await ensureCore()) return;
         ticket=ScanTicket();scanTicket=ticket;
         final ranked=await runScan([for(final c in list) (candidate:c,method:probeMethod(c.server,'auto'))],ticket,'Автовыбор · все группы');
         if (ticket.cancelled || !mounted) return;

@@ -10,6 +10,14 @@ abstract interface class Engine {
   Future<void> close();
 }
 
+class Cancellation {
+  final _listeners=<void Function()>{};
+  bool cancelled=false;
+  void add(void Function() listener) { if(cancelled) {listener();} else {_listeners.add(listener);} }
+  void remove(void Function() listener) { _listeners.remove(listener); }
+  void cancel() { if(cancelled)return;cancelled=true;for(final fn in _listeners.toList()){fn();}_listeners.clear(); }
+}
+
 class Bridge implements Engine {
   Bridge._(this.process, this.url, this.token);
   final Process process;
@@ -46,18 +54,19 @@ class Bridge implements Engine {
   @override
   Future<dynamic> call(String path, [Json body = const {}]) => request(path,body);
 
-  Future<dynamic> request(String path, Json body, {Future<void>? cancel}) async {
-    var cancelled = false;
+  Future<dynamic> request(String path, Json body, {Cancellation? cancel}) async {
     HttpClientRequest? pending;
-    unawaited(cancel?.then((_) { cancelled = true; pending?.abort(); }));
+    void abort()=>pending?.abort();
+    cancel?.add(abort);
+    try {
     final encoded = switch(path) {
       'save' || 'import' || 'connect' => await Isolate.run(() => jsonEncode(body)),
       _ => jsonEncode(body),
     };
-    if (cancelled) throw StateError('Проверка отменена');
+    if (cancel?.cancelled == true) throw StateError('Проверка отменена');
     final req = await _http.postUrl(Uri.parse('$url/api/$path'));
     pending = req;
-    if (cancelled) { req.abort(); throw StateError('Проверка отменена'); }
+    if (cancel?.cancelled == true) { req.abort(); throw StateError('Проверка отменена'); }
     req.headers.set('X-Orbit-Token', token);
     req.headers.contentType = ContentType.json;
     req.write(encoded);
@@ -68,6 +77,7 @@ class Bridge implements Engine {
     final result = responseText.length >= 32768 ? await Isolate.run(() => jsonDecode(responseText)) : jsonDecode(responseText);
     if (response.statusCode != 200) throw StateError((result as Json)['error']?.toString() ?? 'Ошибка движка.');
     return result;
+    } finally {cancel?.remove(abort);}
   }
 
   @override
