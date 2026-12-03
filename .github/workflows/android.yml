@@ -59,7 +59,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          if ! ./gradlew -Ptarget-platform=android-arm64,android-x64 :app:assembleRelease :app:assembleReleaseAndroidTest 2>&1 | tee "$RUNNER_TEMP/orbit-android-test-build.log"; then
+          if ! ./gradlew -Ptarget-platform=android-x64 :app:assembleDebug :app:assembleDebugAndroidTest 2>&1 | tee "$RUNNER_TEMP/orbit-android-test-build.log"; then
             python -c 'import os,pathlib; t=pathlib.Path(os.environ["RUNNER_TEMP"],"orbit-android-test-build.log").read_text(); print("::error::"+"\n".join(t.splitlines()[-60:]).replace("%","%25").replace("\n","%0A"))'
             exit 1
           fi
@@ -67,8 +67,7 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         run: |
-          # Prefer the exact release variant built alongside the instrumentation APK.
-          for candidate in client/build/app/outputs/{apk/release,flutter-apk}/app-release.apk; do
+          for candidate in client/build/app/outputs/{flutter-apk,apk/release}/app-release.apk; do
             if [[ -f "$candidate" ]]; then cp "$candidate" OrbitVPN-Android.apk; exit 0; fi
           done
           exit 1

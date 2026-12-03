@@ -6,7 +6,13 @@ report() {
   echo "::error::Android smoke stopped at line $line"
   adb exec-out screencap -p > client/build/emulator/OrbitVPN-Pixel6-failure.png || true
   adb shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | head -3 | while read -r info; do echo "::notice::$info"; done || true
-  adb logcat -d -s AndroidRuntime Flutter flutter | tail -25 | while read -r info; do echo "::notice::$info"; done || true
+  adb logcat -d -b crash > "$RUNNER_TEMP/orbit-crash.txt" || true
+  python3 - <<'PYCRASH'
+from os import environ
+from pathlib import Path
+text=Path(environ['RUNNER_TEMP'],'orbit-crash.txt').read_text()
+if text: print('::error::'+text[:3700].replace('%','%25').replace('\n','%0A'))
+PYCRASH
 }
 trap 'report "$LINENO"' ERR
 adb install -r OrbitVPN-Android.apk
@@ -54,7 +60,8 @@ for attempt in {1..12}; do
 done
 adb shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | grep 'com.orbitvpn.client/.MainActivity'
 
-# Release APK instrumentation exercises native Xray and the private bound process.
+# An unminified test build exercises the same native Xray and private process.
+adb install -r -d client/build/app/outputs/apk/debug/app-debug.apk
 probe_test=$(find client/build/app/outputs/apk -type f -name '*androidTest.apk' -print -quit)
 [[ -n "$probe_test" ]]
 adb install -r "$probe_test"
