@@ -326,14 +326,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     const SizedBox(height:4),Text(subtitle,style:TextStyle(fontSize:14,color:secondary)),
   ]);
   Widget sidebar() => Container(width:205, decoration:BoxDecoration(color:surface,border:Border(right:BorderSide(color:colors.outlineVariant.withValues(alpha:.55)))),padding:const EdgeInsets.fromLTRB(15,24,15,18),child:Column(children:[
-    Padding(padding:const EdgeInsets.only(left:7,bottom:36),child:Row(children:[const _Logo(), const SizedBox(width:10),Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('Orbit VPN',style:TextStyle(fontSize:19,fontWeight:FontWeight.w800,color:colors.onSurface)),Text('Сетевой клиент',style:TextStyle(color:secondary,fontSize:11))])])),
+    Padding(padding:const EdgeInsets.only(left:7,bottom:36),child:Row(children:[const _Logo(), const SizedBox(width:10),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('Orbit VPN',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:19,fontWeight:FontWeight.w800,color:colors.onSurface)),Text('Сетевой клиент',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:secondary,fontSize:11))]))])),
     Align(alignment:Alignment.centerLeft,child:Padding(padding:const EdgeInsets.only(left:12,bottom:10),child:caption('ПРОСТРАНСТВО'))),
     menuItem('servers',Icons.dns_outlined,'Серверы'),
     menuItem('settings',Icons.settings_outlined,'Настройки'),
     menuItem('about',Icons.info_outline,'О программе'),
     const Spacer(),
     const Divider(height:20),
-    Row(children:[const SizedBox(width:10),Icon(Icons.desktop_windows_outlined,size:16,color:secondary),const SizedBox(width:9),Text('Windows · 0.1',style:TextStyle(color:secondary,fontSize:12))]),
+    Row(children:[const SizedBox(width:10),Icon(Icons.desktop_windows_outlined,size:16,color:secondary),const SizedBox(width:9),Expanded(child:Text('Windows · 0.1',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:secondary,fontSize:12)))]),
   ]));
   Widget panel(Widget child,{EdgeInsetsGeometry? padding}) => Container(decoration:BoxDecoration(color:surface,borderRadius:BorderRadius.circular(19),border:Border.all(color:colors.outlineVariant.withValues(alpha:.6))),padding:padding,child:child);
   List<(String, String)> groupActions(Json g) => [('add','Добавить серверы'), if(g['subscription']!=null) ...[('refresh','Обновить подписку'),('copy','Копировать URL')],('rename','Переименовать'),('agent','User-Agent группы'),('routing',g['routing']==false?'Включить маршрутизацию':'Выключить маршрутизацию'),('up','Переместить выше'),('down','Переместить ниже'),('clear','Очистить группу'),('delete','Удалить группу')];
