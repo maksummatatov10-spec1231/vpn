@@ -50,11 +50,12 @@ OrbitTray::OrbitTray(HWND window, flutter::BinaryMessenger* messenger)
   channel_->SetMethodCallHandler([this](const auto& call, auto response) {
     const auto* map = call.arguments() ? std::get_if<Map>(call.arguments()) : nullptr;
     if (call.method_name() != "state" || !map) {response->NotImplemented();return;}
+    const bool was_connected = Flag(state_, "connected");
     for (const auto& entry : *map) state_.insert_or_assign(entry.first,entry.second);
-    if (registered_) {
-      NOTIFYICONDATAW icon{};icon.cbSize=sizeof(icon);icon.hWnd=window_;icon.uID=1;icon.uFlags=NIF_TIP;
-      wcscpy_s(icon.szTip,Flag(state_,"connected")?L"Orbit VPN — подключено":L"Orbit VPN — отключено");
-      Shell_NotifyIconW(NIM_MODIFY,&icon);
+    if (!registered_ ||
+        (was_connected != Flag(state_, "connected") && !SetIcon(NIM_MODIFY))) {
+      // Explorer may have restarted before the TaskbarCreated message arrives.
+      AddIcon();
     }
     response->Success();
   });
@@ -64,11 +65,27 @@ OrbitTray::~OrbitTray() {
   Shell_NotifyIconW(NIM_DELETE,&icon);
   channel_->SetMethodCallHandler(nullptr);
 }
+bool OrbitTray::SetIcon(DWORD operation) {
+  const bool connected = Flag(state_, "connected");
+  const auto instance = GetModuleHandleW(nullptr);
+  const auto resource = MAKEINTRESOURCEW(connected ? IDI_TRAY_ONLINE : IDI_TRAY_OFFLINE);
+  NOTIFYICONDATAW icon{};
+  icon.cbSize = sizeof(icon);
+  icon.hWnd = window_;
+  icon.uID = 1;
+  icon.uFlags = NIF_ICON | NIF_TIP;
+  icon.hIcon = reinterpret_cast<HICON>(LoadImageW(instance, resource, IMAGE_ICON,
+      GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
+  if (!icon.hIcon) icon.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_APP_ICON));
+  wcscpy_s(icon.szTip, connected ? L"Orbit VPN — подключено" : L"Orbit VPN — отключено");
+  if (operation == NIM_ADD) {
+    icon.uFlags |= NIF_MESSAGE;
+    icon.uCallbackMessage = kOrbitTrayEvent;
+  }
+  return Shell_NotifyIconW(operation, &icon) != FALSE;
+}
 void OrbitTray::AddIcon() {
-  NOTIFYICONDATAW icon{};icon.cbSize=sizeof(icon);icon.hWnd=window_;icon.uID=1;icon.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP;
-  icon.uCallbackMessage=kOrbitTrayEvent;
-  icon.hIcon=LoadIconW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(IDI_APP_ICON));
-  wcscpy_s(icon.szTip,L"Orbit VPN");registered_=Shell_NotifyIconW(NIM_ADD,&icon)!=FALSE;
+  registered_ = SetIcon(NIM_ADD) || SetIcon(NIM_MODIFY);
 }
 void OrbitTray::Show() {
   ShowWindow(window_, IsIconic(window_)?SW_RESTORE:SW_SHOW);SetForegroundWindow(window_);

@@ -14,6 +14,7 @@ class OrbitTray {
  private:
   void Show();
   void Menu();
+  bool SetIcon(DWORD operation);
   void AddIcon();
   HWND window_;
   UINT taskbar_created_;
