@@ -1,0 +1,17 @@
+name: orbit_vpn
+description: Native Flutter client for managing and connecting to proxy profiles.
+publish_to: none
+version: 0.1.0+1
+environment:
+  sdk: '>=3.10.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  file_selector: ^1.0.3
+  image: ^4.5.4
+  zxing2: ^0.2.4
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true

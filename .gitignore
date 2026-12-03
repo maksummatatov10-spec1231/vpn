@@ -1,0 +1,7 @@
+/dist/
+*.exe
+/client/.dart_tool/
+/client/build/
+/client/.flutter-plugins-dependencies
+/client/.idea/
+/client/client.iml
