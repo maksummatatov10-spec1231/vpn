@@ -1,0 +1,54 @@
+name: Flutter Windows
+on:
+  push:
+    paths:
+      - 'client/**'
+      - '*.go'
+      - 'go.mod'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.38.9'
+          channel: stable
+      - run: go test ./...
+      - working-directory: client
+        run: |
+          flutter create --platforms=windows --project-name orbit_vpn --no-pub .
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build windows --release
+      - name: Verify Xray and package Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $release = 'client/build/windows/x64/runner/Release'
+          go build -trimpath -o "$release/orbit-helper.exe" .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Invoke-WebRequest 'https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-windows-64.zip' -OutFile "$env:RUNNER_TEMP/xray.zip"
+          if ((Get-FileHash "$env:RUNNER_TEMP/xray.zip").Hash.ToLower() -ne '1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d') { throw 'Xray checksum mismatch' }
+          Expand-Archive "$env:RUNNER_TEMP/xray.zip" "$release/xray"
+          & "$release/xray/xray.exe" version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:ORBIT_TEST_XRAY = (Resolve-Path "$release/xray/xray.exe").Path
+          go test -run TestXrayLoopback -v .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive "$release/*" 'OrbitVPN-Windows-x64.zip'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OrbitVPN-Windows-x64
+          path: OrbitVPN-Windows-x64.zip
+          if-no-files-found: error
