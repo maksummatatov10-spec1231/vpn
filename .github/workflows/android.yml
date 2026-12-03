@@ -6,6 +6,7 @@ on:
       - 'client/lib/**'
       - 'client/pubspec.yaml'
       - '.github/workflows/android.yml'
+      - '.github/scripts/android-smoke.sh'
   workflow_dispatch:
 permissions:
   contents: read
@@ -74,7 +75,8 @@ jobs:
           disable-animations: true
           script: bash .github/scripts/android-smoke.sh
       - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
         with:
           name: OrbitVPN-Android-Screenshots
           path: client/build/emulator/*.png
-          if-no-files-found: error
+          if-no-files-found: warn

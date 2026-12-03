@@ -170,17 +170,29 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     if (!tray.enabled || widget.engine!=null) return;
     final choice=current;
     tray.update({'connected':connected, 'name':choice?['name']??'Сервер не выбран','mode':mode,'routing':groupFor(selected)?['routing']!=false,
-      'selected':selected, if(trayProfilesDirty) 'groups':[for(final g in groups) if(servers(g).isNotEmpty) {'name':g['name'],'servers':[for(final s in servers(g)) {'id':s['id'],'name':s['name']}]}]});
+      'selected':selected, 'autoSelect':autoSelect, if(trayProfilesDirty) 'groups':[for(final g in groups) if(servers(g).isNotEmpty) {'name':g['name'],'servers':[for(final s in servers(g)) {'id':s['id'],'name':s['name']}]}]});
     trayProfilesDirty=false;
   }
   Future<dynamic> onTray(String action, dynamic value) async {
     if (!mounted) return null;
     switch(action) {
       case 'toggle': await toggle();
-      case 'select': if (busy) return null; if (connected) {final s=await engine!.call('disconnect') as Json;if(!mounted)return null;setState(()=>status=s);} change(()=>selected=value as String,structural:false);
+      case 'auto':
+      case 'select':
+        if (busy || scanTicket!=null || engine==null) return null;
+        final automatic=action=='auto';
+        final key=automatic?selected:value as String;
+        if (!automatic && groupFor(key)==null) return null;
+        final reconnect=connected;
+        if (reconnect) {
+          await toggle();
+          if (!mounted || connected) return null;
+        }
+        change(() {autoSelect=automatic;selected=key;},structural:false);
+        if (reconnect) await toggle();
       case 'mode': if (!busy) change(()=>mode=value as String,structural:false);
       case 'routing': final g=groupFor(selected);if(g!=null) await groupAction(g,'routing');
-      case 'import': await importDialog(group:groupFor(selected));
+      case 'import': await importDialog(group:groupFor(selected),clipboardOnly:true);
       case 'exit': await didRequestAppExit();
     }
     return null;
@@ -206,9 +218,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     change(() { groups.add({'id':id(), 'name':name,'routing':true,'open':true,'servers':<dynamic>[]}); page='servers'; });
   }
 
-  Future<void> importDialog({Json? group, Json? replace}) async {
+  Future<void> importDialog({Json? group, Json? replace, bool clipboardOnly=false}) async {
     if (engine == null || startupError != null) return;
-    final type = await showDialog<String>(context: context, builder: (ctx) => SimpleDialog(title: Text(replace == null ? 'Добавить серверы' : 'Заменить профиль'), children: [
+    final type = clipboardOnly?'clipboard':await showDialog<String>(context: context, builder: (ctx) => SimpleDialog(title: Text(replace == null ? 'Добавить серверы' : 'Заменить профиль'), children: [
       for (final (kind,icon,label) in [('text',Icons.content_paste,'Вставить ссылку, TXT или JSON'),('file',Icons.description_outlined,widget.mobile?'Открыть файл JSON / TXT':'Открыть файл JSON / TXT / OVPN'),('qr',Icons.qr_code_2,'Открыть изображение QR'),('url',Icons.link,'Открытая HTTPS-подписка')])
         SimpleDialogOption(onPressed: () => Navigator.pop(ctx,kind), child: ListTile(leading: Icon(icon), title: Text(label), contentPadding: EdgeInsets.zero)),
     ]));
@@ -217,15 +229,17 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       String? text;
       var ovpn=false;
       if (type == 'file' || type == 'qr') {
-        final file = await openFile(acceptedTypeGroups: [XTypeGroup(label: type=='file'?'Профили Xray и OpenVPN':'Изображения', extensions: type=='file'?['json','txt',if(!widget.mobile)'ovpn']:['png','jpg','jpeg','bmp'])]);
+        final file = await openFile(acceptedTypeGroups: [XTypeGroup(label: type=='file'?'Профили Xray и OpenVPN':'Изображения', extensions: type=='file'?['json','txt',if(!widget.mobile)'ovpn']:['png','jpg','jpeg','bmp'], mimeTypes:type=='file'?['application/json','text/plain','application/octet-stream']:['image/*'])]);
         if (file == null) return;
         if (await file.length() > (type == 'qr' ? 10*1024*1024 : 2*1024*1024)) throw const FormatException('Файл слишком большой.');
         ovpn=file.name.toLowerCase().endsWith('.ovpn');
         final bytes = await file.readAsBytes();
         text = type=='qr' ? await compute(decodeQr,bytes) : utf8.decode(bytes);
       } else if (type=='url') { text = await prompt('Подписка', 'https://…'); }
+      else if(clipboardOnly) {text=(await Clipboard.getData(Clipboard.kTextPlain))?.text;if(text==null||text.trim().isEmpty){notice('Буфер обмена пуст.');return;}}
       else { final clip = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? ''; if (!mounted) return; text=await prompt('Импорт профиля', 'Ссылка, TXT или JSON', initial: clip.length < 100000 ? clip : '', lines: 5); }
       if (!mounted || text == null || text.trim().isEmpty) return;
+      text=text.trim();
       final isUrl = type=='url' || (text.startsWith('https://') && !text.contains(RegExp(r'\s')));
       final result = await engine!.call('import', {'text':text,'subscription':isUrl,'openvpn':ovpn,'userAgent':(group?['ua'] as String?)?.isNotEmpty == true ? group!['ua'] : ua}) as Json;
       final profiles = (result['profiles'] as List<dynamic>).cast<Json>();
@@ -338,7 +352,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         final openvpn=ranked.where((r)=>r.candidate.server['protocol']=='openvpn' && r.value.successful>=2).firstOrNull;
         final winners=ranked.where((r)=>r.candidate.server['protocol']!='openvpn' && r.value.successful>=2).take(8).toList();
         if(winners.isNotEmpty && status['installed']!=true && openvpn==null) await ensureCore();
-        final verified=status['installed']==true && winners.isNotEmpty ? await runScan([for(final r in winners) (candidate:r.candidate,method:'get')],ticket,'Автовыбор · через Xray') : <({Candidate candidate,Quality value})>[];
+        final verified=status['installed']==true && winners.isNotEmpty ? await runScan([for(final r in winners) (candidate:r.candidate,method:widget.mobile?'head':'get')],ticket,'Автовыбор · через Xray') : <({Candidate candidate,Quality value})>[];
         if (ticket.cancelled || !mounted) return;
         final best=verified.where((r)=>r.value.successful>=2).firstOrNull;
         if(best==null && openvpn==null) throw StateError('Ни один сервер не подтвердил минимум два стабильных ответа.');

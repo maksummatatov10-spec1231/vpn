@@ -60,8 +60,8 @@ jobs:
         run: |
           foreach ($pic in (Get-ChildItem client/build/visuals/*.jpg)) {
             $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($pic.FullName))
-            for ($i=0; $i -lt $b64.Length; $i+=9000) {
-              $chunk = $b64.Substring($i,[Math]::Min(9000,$b64.Length-$i))
+            for ($i=0; $i -lt $b64.Length; $i+=3600) {
+              $chunk = $b64.Substring($i,[Math]::Min(3600,$b64.Length-$i))
               Write-Host "::notice title=Render preview::$($pic.BaseName):$i`:$chunk"
             }
           }

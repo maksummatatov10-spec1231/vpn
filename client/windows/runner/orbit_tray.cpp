@@ -95,6 +95,7 @@ void OrbitTray::Menu() {
   HMENU servers=CreatePopupMenu();
   const auto* groupsValue=Find(state_,"groups");
   const auto* groups=groupsValue ? std::get_if<List>(groupsValue) : nullptr;
+  if (servers) item(servers,L"Авто · лучший сервер","auto",Value(),Flag(state_,"autoSelect")?MF_CHECKED:0u);
   if (servers && groups) {
     for (const auto& value:*groups) {
       const auto* group=std::get_if<Map>(&value);if(!group)continue;
@@ -104,7 +105,7 @@ void OrbitTray::Menu() {
         const size_t end=std::min(begin+24,list->size());
         HMENU page=list->size()>24?CreatePopupMenu():section;if(!page)continue;
         for(size_t i=begin;i<end;++i) {const auto* profile=std::get_if<Map>(&(*list)[i]);if(!profile)continue;
-          item(page,Label(Text(*profile,"name")).c_str(),"select",Value(Text(*profile,"id")),Text(*profile,"id")==Text(state_,"selected")?MF_CHECKED:0u);
+          item(page,Label(Text(*profile,"name")).c_str(),"select",Value(Text(*profile,"id")),!Flag(state_,"autoSelect") && Text(*profile,"id")==Text(state_,"selected")?MF_CHECKED:0u);
         }
         if(page!=section) Popup(section,page,(std::to_wstring(begin+1)+L"–"+std::to_wstring(end)).c_str());
       }
@@ -119,7 +120,7 @@ void OrbitTray::Menu() {
     Popup(menu,modes,L"Режим транспорта");
   }
   item(menu,L"Маршрутизация для группы","routing",Value(),Flag(state_,"routing")?MF_CHECKED:0u);
-  item(menu,L"Импорт профиля","import");AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+  item(menu,L"Импорт из буфера обмена","import");AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
   item(menu,L"Показать окно","show");item(menu,L"Выйти","exit");
   POINT cursor{};GetCursorPos(&cursor);SetForegroundWindow(window_);
   const UINT id=static_cast<UINT>(TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_NONOTIFY,cursor.x,cursor.y,0,window_,nullptr));
