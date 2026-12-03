@@ -88,7 +88,10 @@ func TestXrayLoopback(t *testing.T) {
 	}
 	port := l.Addr().(*net.TCPAddr).Port
 	l.Close()
-	serverConfig := obj{"log": obj{"loglevel": "none"}, "inbounds": []any{obj{"listen": "127.0.0.1", "port": port, "protocol": "vless", "settings": obj{"decryption": "none", "clients": []any{obj{"id": testID}}}}}, "outbounds": []any{obj{"protocol": "freedom"}}}
+	// Xray blocks private destinations by default on VLESS servers. Make a
+	// narrowly scoped exception for just the synthetic test endpoint.
+	dest, _ := url.Parse(httpTarget.URL)
+	serverConfig := obj{"log": obj{"loglevel": "none"}, "inbounds": []any{obj{"listen": "127.0.0.1", "port": port, "protocol": "vless", "settings": obj{"decryption": "none", "clients": []any{obj{"id": testID}}}}}, "outbounds": []any{obj{"protocol": "freedom", "settings": obj{"finalRules": []any{obj{"action": "allow", "network": "tcp", "port": dest.Port(), "ip": []string{"127.0.0.1/32"}}}}}}}
 	b, _ := json.Marshal(serverConfig)
 	srv := exec.CommandContext(ctx, binary, "run", "-c", "stdin:")
 	srv.Dir = filepath.Dir(binary)
