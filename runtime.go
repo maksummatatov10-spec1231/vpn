@@ -25,6 +25,7 @@ const coreVersion = "v26.11.9"
 const releaseURL = "https://github.com/XTLS/Xray-core/releases/download/" + coreVersion + "/"
 
 type tunnel struct {
+	graceful      func()
 	mu            sync.Mutex
 	dir           string
 	proc          *exec.Cmd
@@ -159,15 +160,22 @@ func (t *tunnel) install(ctx context.Context) error {
 func (t *tunnel) stop() error {
 	t.mu.Lock()
 	if t.proc == nil {
-		t.mu.Unlock()
+		defer t.mu.Unlock()
 		return restoreProxy(t.dir)
 	}
-	c := t.proc
-	done := t.done
-	_ = c.Process.Kill()
+	c, done, graceful := t.proc, t.done, t.graceful
 	t.mu.Unlock()
+	if graceful != nil {
+		graceful()
+		select {
+		case <-done:
+			return nil
+		case <-time.After(3 * time.Second):
+		}
+	}
+	_ = c.Process.Kill()
 	<-done
-	return restoreProxy(t.dir)
+	return nil
 }
 func (t *tunnel) close() error {
 	t.mu.Lock()
@@ -221,13 +229,18 @@ func launchCore(ctx context.Context, binary string, p Profile, routing bool, mod
 	cmd.Dir = filepath.Dir(binary)
 	cmd.Env = append(os.Environ(), "XRAY_LOCATION_ASSET="+cmd.Dir)
 	prepareChild(cmd)
+	if mode == "tun" {
+		if err := prepareTun(cmd); err != nil {
+			return nil, nil, 0, err
+		}
+	}
 	// Do not surface core errors containing profile secrets.
 	if err = cmd.Start(); err != nil {
 		return nil, nil, 0, errors.New("не удалось запустить Xray")
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
-	abort := func() { _ = cmd.Process.Kill(); <-exited }
+	abort := func() { stopCore(cmd, exited, mode) }
 	deadline := time.NewTimer(5 * time.Second)
 	defer deadline.Stop()
 	tick := time.NewTicker(60 * time.Millisecond)
@@ -285,7 +298,7 @@ func (t *tunnel) start(ctx context.Context, id string, p Profile, routing bool, 
 	if err != nil {
 		return 0, err
 	}
-	abort := func() { _ = cmd.Process.Kill(); <-exited }
+	abort := func() { stopCore(cmd, exited, mode) }
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	if mode == "tun" {
 		if e := waitTun(ctx, exited); e != nil {
@@ -307,6 +320,9 @@ func (t *tunnel) start(ctx context.Context, id string, p Profile, routing bool, 
 	t.connected = time.Now()
 	t.active = id
 	t.mode = mode
+	if mode == "tun" {
+		t.graceful = func() { requestTunStop(cmd) }
+	}
 	t.status = ""
 	go func() {
 		e := <-exited
@@ -315,8 +331,9 @@ func (t *tunnel) start(ctx context.Context, id string, p Profile, routing bool, 
 		t.proc = nil
 		t.active = ""
 		t.mode = ""
+		t.graceful = nil
 		t.connected = time.Time{}
-		if e == nil || !wasKilled(e) {
+		if e != nil && !wasKilled(e) {
 			t.status = "ядро остановилось"
 		}
 		if e := restoreProxy(t.dir); e != nil {
@@ -394,4 +411,17 @@ func (t *tunnel) proxyPing(ctx context.Context, p Profile, routing bool, method,
 		return nil, nil
 	}
 	return max(1, time.Since(start).Milliseconds()), nil
+}
+
+func stopCore(cmd *exec.Cmd, exited <-chan error, mode string) {
+	if mode == "tun" {
+		requestTunStop(cmd)
+		select {
+		case <-exited:
+			return
+		case <-time.After(3 * time.Second):
+		}
+	}
+	_ = cmd.Process.Kill()
+	<-exited
 }

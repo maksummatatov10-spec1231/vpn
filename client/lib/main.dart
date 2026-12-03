@@ -115,7 +115,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     } catch (e) { startupError = clean(e); }
     if (!mounted) return;
     setState(() => loading = false);
-    if (startupError == null && autoConnect && (current != null || (autoSelect && all.isNotEmpty)) && status['installed'] == true) {
+    if (startupError == null && autoConnect && (current != null || (autoSelect && all.isNotEmpty)) && (status['installed'] == true || current?['protocol'] == 'openvpn')) {
       unawaited(toggle());
     }
   }
@@ -153,23 +153,25 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   Future<void> importDialog({Json? group, Json? replace}) async {
     if (engine == null || startupError != null) return;
     final type = await showDialog<String>(context: context, builder: (ctx) => SimpleDialog(title: Text(replace == null ? 'Добавить серверы' : 'Заменить профиль'), children: [
-      for (final (kind,icon,label) in [('text',Icons.content_paste,'Вставить ссылку, TXT или JSON'),('file',Icons.description_outlined,'Открыть файл JSON / TXT'),('qr',Icons.qr_code_2,'Открыть изображение QR'),('url',Icons.link,'Открытая HTTPS-подписка')])
+      for (final (kind,icon,label) in [('text',Icons.content_paste,'Вставить ссылку, TXT или JSON'),('file',Icons.description_outlined,'Открыть файл JSON / TXT / OVPN'),('qr',Icons.qr_code_2,'Открыть изображение QR'),('url',Icons.link,'Открытая HTTPS-подписка')])
         SimpleDialogOption(onPressed: () => Navigator.pop(ctx,kind), child: ListTile(leading: Icon(icon), title: Text(label), contentPadding: EdgeInsets.zero)),
     ]));
     if (!mounted || type == null) return;
     try {
       String? text;
+      var ovpn=false;
       if (type == 'file' || type == 'qr') {
-        final file = await openFile(acceptedTypeGroups: [XTypeGroup(label: type=='file'?'Профили Xray':'Изображения', extensions: type=='file'?['json','txt']:['png','jpg','jpeg','bmp'])]);
+        final file = await openFile(acceptedTypeGroups: [XTypeGroup(label: type=='file'?'Профили Xray и OpenVPN':'Изображения', extensions: type=='file'?['json','txt','ovpn']:['png','jpg','jpeg','bmp'])]);
         if (file == null) return;
         if (await file.length() > (type == 'qr' ? 10*1024*1024 : 2*1024*1024)) throw const FormatException('Файл слишком большой.');
+        ovpn=file.name.toLowerCase().endsWith('.ovpn');
         final bytes = await file.readAsBytes();
         text = type=='qr' ? await compute(decodeQr,bytes) : utf8.decode(bytes);
       } else if (type=='url') { text = await prompt('Подписка', 'https://…'); }
       else { final clip = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? ''; if (!mounted) return; text=await prompt('Импорт профиля', 'Ссылка, TXT или JSON', initial: clip.length < 100000 ? clip : '', lines: 5); }
       if (!mounted || text == null || text.trim().isEmpty) return;
       final isUrl = type=='url' || (text.startsWith('https://') && !text.contains(RegExp(r'\s')));
-      final result = await engine!.call('import', {'text':text,'subscription':isUrl,'userAgent':(group?['ua'] as String?)?.isNotEmpty == true ? group!['ua'] : ua}) as Json;
+      final result = await engine!.call('import', {'text':text,'subscription':isUrl,'openvpn':ovpn,'userAgent':(group?['ua'] as String?)?.isNotEmpty == true ? group!['ua'] : ua}) as Json;
       final profiles = (result['profiles'] as List<dynamic>).cast<Json>();
       if (replace != null && profiles.length != 1) throw const FormatException('Для замены нужен ровно один профиль.');
       if (!mounted) return;
@@ -195,7 +197,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     if (!mounted || checking.contains(key)) return null;
     setState(() => checking.add(key));
     try {
-      final method = forceTcp ? 'tcp' : pingMode;
+      final method = forceTcp ? 'tcp' : (s['protocol']=='openvpn' && (pingMode=='get' || pingMode=='head') ? 'icmp' : pingMode);
       final result=await engine!.call('ping',{'host':s['host'],'port':s['port'],'method':method,'url':testUrl,'config':s['config'],'routing':groupFor(key)?['routing'] != false}) as Json;
       if (mounted) setState(() => delays[key]=result['ms'] as int?);
       return result['ms'] as int?;
@@ -216,7 +218,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     setState(() => busy = true);
     try {
       if (connected) { final s=await engine!.call('disconnect') as Json; if (mounted) setState(() => status=s); return; }
-      if (status['installed'] != true) {
+      if (status['installed'] != true && current?['protocol'] != 'openvpn') {
         if (!await confirm('Установить Xray?', 'Orbit скачает закреплённую версию Xray из официального репозитория и проверит контрольную сумму.')) return;
         final s=await engine!.call('install') as Json; if (!mounted) return; setState(() => status=s);
       }
@@ -228,7 +230,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         if (best==null) throw StateError('Автовыбор: ни один проверенный сервер не ответил по TCP. Выберите сервер вручную.');
       }
       if (server == null || !mounted) return;
-      final target = server;
+      final target = server!;
       final key=target['id'] as String;
       final result=await engine!.call('connect',{'id':key,'config':target['config'],'routing':groupFor(key)?['routing'] != false,'mode':mode}) as Json;
       if (mounted) change(() { selected=key; status=result['status'] as Json; });
@@ -342,11 +344,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final s=current;
     final activeColor=connected?const Color(0xff13836e):colors.primary;
     return panel(Padding(padding:const EdgeInsets.fromLTRB(20,17,20,21),child:Column(children:[
-      Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[caption('ПОДКЛЮЧЕНИЕ'),tag(connected?(status['mode']=='tun'?'TUN активен':'Прокси активен'):'Отключено',hue:activeColor)]),
+      Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[caption('ПОДКЛЮЧЕНИЕ'),tag(connected?(status['mode']=='tun'?'TUN активен':status['mode']=='openvpn'?'OpenVPN активен':'Прокси активен'):'Отключено',hue:activeColor)]),
       const SizedBox(height:24),
       Semantics(button:true,label:connected?'Отключиться':'Подключиться',child:Tooltip(message:connected?'Отключиться':'Подключиться',child:InkResponse(onTap:busy?null:toggle,radius:95,child:Container(width:166,height:166,padding:const EdgeInsets.all(12),decoration:BoxDecoration(shape:BoxShape.circle,border:Border.all(color:activeColor.withValues(alpha:.22)),color:activeColor.withValues(alpha:.035)),child:Container(padding:const EdgeInsets.all(11),decoration:BoxDecoration(shape:BoxShape.circle,color:activeColor.withValues(alpha:.09)),child:Container(decoration:BoxDecoration(shape:BoxShape.circle,gradient:LinearGradient(colors:[activeColor,Color.lerp(activeColor,const Color(0xff2d255b),.27)!],begin:Alignment.topLeft,end:Alignment.bottomRight),boxShadow:[BoxShadow(color:activeColor.withValues(alpha:.24),blurRadius:26,offset:const Offset(0,10))]),child:Center(child:busy?const SizedBox(width:31,height:31,child:CircularProgressIndicator(strokeWidth:3,color:Colors.white)):const Icon(Icons.power_settings_new_rounded,size:43,color:Colors.white)))))))),
       const SizedBox(height:14),Text(connected?'Отключиться':'Подключиться',style:const TextStyle(fontSize:20,fontWeight:FontWeight.w800)),
-      const SizedBox(height:4),Text(connected?duration():s==null?'Сначала добавьте профиль':(mode=='tun'?'Туннель TUN · Xray':'Системный прокси · Xray'),style:TextStyle(color:secondary,fontSize:12)),
+      const SizedBox(height:4),Text(connected?duration():s==null?'Сначала добавьте профиль':(s['protocol']=='openvpn'?'Туннель OpenVPN':mode=='tun'?'Туннель TUN · Xray':'Системный прокси · Xray'),style:TextStyle(color:secondary,fontSize:12)),
       const SizedBox(height:19),const Divider(),const SizedBox(height:8),
       Row(children:[Icon(Icons.public,color:colors.primary),const SizedBox(width:10),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(s?['name'] as String? ?? 'Сервер не выбран',maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w700)),Text(connected?'Проверьте доступность через пинг':s==null?'Выберите сервер в списке':'Выбранный профиль',style:TextStyle(color:secondary,fontSize:11))])),IconButton(tooltip:'Проверить пинг',onPressed:s==null?null:()=>measure(s),icon:const Icon(Icons.speed))]),
       if ((status['message'] as String? ?? '').isNotEmpty) Padding(padding:const EdgeInsets.only(top:10),child:Text(status['message'] as String,style:TextStyle(color:colors.error))),
@@ -365,10 +367,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     caption('ИНТЕРФЕЙС'),const SizedBox(height:8),
     panel(choice('Тема','Цветовая схема интерфейса',theme,{'system':'Системная','light':'Светлая','dark':'Тёмная'},(s){change(()=>theme=s);widget.theme(s);})),const SizedBox(height:19),
     caption('ПОДКЛЮЧЕНИЕ'),const SizedBox(height:8),
-    panel(Column(children:[choice('Режим','Авто использует Proxy; для TUN нужны права администратора.',mode,{'auto':'Авто','proxy':'Proxy','tun':'TUN · Xray'},(s)=>change(()=>mode=s)),const Divider(height:1),
+    panel(Column(children:[choice('Режим','Авто выбирает Proxy или OpenVPN по профилю. TUN и OpenVPN требуют права администратора.',mode,{'auto':'Авто','proxy':'Proxy','tun':'TUN · Xray','openvpn':'OpenVPN'},(s)=>change(()=>mode=s)),const Divider(height:1),
       SwitchListTile(title:const Text('Автовыбор сервера'),subtitle:const Text('Проверяет по TCP до 16 профилей выбранной группы.'),value:autoSelect,onChanged:(s)=>change(()=>autoSelect=s)),const Divider(height:1),
       SwitchListTile(title:const Text('Подключаться при запуске'),subtitle:const Text('Только после установки или поставки Xray.'),value:autoConnect,onChanged:(s)=>change(()=>autoConnect=s)),const Divider(height:1),
-      const ListTile(leading:Icon(Icons.info_outline),title:Text('OpenVPN и прокси для отдельных приложений'),subtitle:Text('В этой сборке недоступны. Системный Proxy не охватывает программы, которые его игнорируют.')),
+      const ListTile(leading:Icon(Icons.info_outline),title:Text('Прокси для отдельных приложений'),subtitle:Text('В этой сборке недоступны. Системный Proxy не охватывает программы, которые его игнорируют.')),
     ])),const SizedBox(height:19),
     caption('ПИНГ И ПОДПИСКИ'),const SizedBox(height:8),
     panel(Column(children:[choice('Метод проверки','TCP проверяет порт; GET и HEAD проверяют через Xray.',pingMode,{'tcp':'TCP','get':'Proxy GET','head':'Proxy HEAD','icmp':'ICMP'},(s)=>change(()=>pingMode=s)),const Divider(height:1),

@@ -84,7 +84,7 @@ func streaming(q url.Values) (obj, error) {
 	network := value(q.Get("type"), "tcp")
 	security := value(q.Get("security"), "none")
 	s := obj{"network": network, "security": security}
-	path, host := q.Get("path"), q.Get("host")
+	path, host := q.Get("path"), value(q.Get("host"), q.Get("Host"))
 	switch network {
 	case "tcp", "raw":
 		if q.Get("headerType") == "http" {
@@ -138,7 +138,9 @@ func parseLink(raw string) (Profile, error) {
 	var settings, stream obj
 	switch scheme {
 	case "vmess":
-		text, err := base64Text(strings.SplitN(data, "#", 2)[0])
+		main, frag, _ := strings.Cut(data, "#")
+		encoded, _, _ := strings.Cut(main, "?")
+		text, err := base64Text(encoded)
 		if err != nil {
 			return Profile{}, bad
 		}
@@ -146,7 +148,8 @@ func parseLink(raw string) (Profile, error) {
 		if json.Unmarshal([]byte(text), &v) != nil || str(v["id"]) == "" {
 			return Profile{}, bad
 		}
-		name, host, p = str(v["ps"]), str(v["add"]), portNumber(v["port"])
+		decodedName, _ := url.PathUnescape(frag)
+		name, host, p = value(decodedName, str(v["ps"])), str(v["add"]), portNumber(v["port"])
 		aid, _ := strconv.Atoi(fmt.Sprint(v["aid"]))
 		if aid != 0 {
 			return Profile{}, bad
@@ -166,7 +169,7 @@ func parseLink(raw string) (Profile, error) {
 		name, _ = url.PathUnescape(frag)
 		main, query, _ := strings.Cut(main, "?")
 		q, err := url.ParseQuery(query)
-		if err != nil || q.Get("plugin") != "" {
+		if err != nil {
 			return Profile{}, bad
 		}
 		main = strings.TrimSuffix(main, "/")
@@ -202,6 +205,65 @@ func parseLink(raw string) (Profile, error) {
 		}
 		p = portNumber(port)
 		settings = obj{"address": host, "port": p, "method": method, "password": password}
+		if plugin := q.Get("plugin"); plugin != "" {
+			parts := strings.Split(plugin, ";")
+			if parts[0] != "v2ray-plugin" {
+				return Profile{}, bad
+			}
+			transport := url.Values{"type": {"ws"}}
+			for _, opt := range parts[1:] {
+				k, v, _ := strings.Cut(opt, "=")
+				switch k {
+				case "mode":
+					if v != "websocket" {
+						return Profile{}, bad
+					}
+				case "host":
+					transport.Set("host", v)
+					transport.Set("sni", v)
+				case "path":
+					transport.Set("path", v)
+				case "tls":
+					if v != "false" && v != "0" {
+						transport.Set("security", "tls")
+					}
+				case "obfs":
+					if v != "websocket" && v != "ws" && v != "" {
+						return Profile{}, bad
+					}
+				case "obfs-host":
+					if transport.Get("host") == "" {
+						transport.Set("host", v)
+					}
+				case "":
+				default:
+					return Profile{}, bad
+				}
+			}
+			stream, err = streaming(transport)
+			if err != nil {
+				return Profile{}, err
+			}
+		}
+	case "socks", "socks5":
+		u, err := url.Parse(raw)
+		if err != nil {
+			return Profile{}, bad
+		}
+		scheme = "socks"
+		name, host, p = u.Fragment, u.Hostname(), portNumber(u.Port())
+		if p == 0 && u.Port() == "" {
+			p = 1080
+		}
+		settings = obj{"address": host, "port": p}
+		if u.User != nil {
+			pass, ok := u.User.Password()
+			if u.User.Username() == "" || !ok {
+				return Profile{}, bad
+			}
+			settings["user"] = u.User.Username()
+			settings["pass"] = pass
+		}
 	case "vless", "trojan", "hysteria2", "hy2":
 		u, err := url.Parse(raw)
 		if err != nil || u.User == nil || u.User.Username() == "" {
@@ -268,7 +330,7 @@ func safeFields(v any, depth int) bool {
 	case map[string]any:
 		for k, n := range x {
 			switch strings.ToLower(k) {
-			case "certificatefile", "keyfile", "masterkeylog", "echkeyset", "echforcequery", "masquerade", "customfile", "filename", "redirect", "sendthrough", "addressportstrategy", "downloadsettings", "interface", "tproxy", "acceptproxyprotocol", "verifyclientcertificate", "dialerproxy", "unix", "securitykeyfile", "file", "pinnedpeercertificates":
+			case "certificatefile", "keyfile", "masterkeylog", "echserverkeys", "echsockopt", "echkeyset", "echforcequery", "masquerade", "customfile", "filename", "redirect", "sendthrough", "addressportstrategy", "downloadsettings", "interface", "tproxy", "acceptproxyprotocol", "verifyclientcertificate", "dialerproxy", "unix", "securitykeyfile", "file", "pinnedpeercertificates":
 				return false
 			}
 			if !safeFields(n, depth+1) {

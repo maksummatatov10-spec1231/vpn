@@ -194,3 +194,52 @@ func pingICMP(ctx context.Context, host string) (any, error) {
 	}
 	return max(1, value), nil
 }
+
+func isAdmin() bool {
+	r, _, _ := syscall.NewLazyDLL("shell32.dll").NewProc("IsUserAnAdmin").Call()
+	return r != 0
+}
+func openVPNBinary() (string, error) {
+	if !isAdmin() {
+		return "", errors.New("для OpenVPN запустите Orbit VPN от имени администратора")
+	}
+	for _, env := range []string{"ProgramW6432", "ProgramFiles"} {
+		root := os.Getenv(env)
+		if root == "" {
+			continue
+		}
+		path := filepath.Join(root, "OpenVPN", "bin", "openvpn.exe")
+		if st, e := os.Stat(path); e == nil && st.Mode().IsRegular() {
+			return path, nil
+		}
+	}
+	return "", errors.New("установите OpenVPN Community Edition для Windows с драйвером туннеля")
+}
+
+var consoleOnce sync.Once
+var consoleReady bool
+var kernel32 = syscall.NewLazyDLL("kernel32.dll")
+
+func prepareTun(c *exec.Cmd) error {
+	consoleOnce.Do(func() {
+		if r, _, _ := kernel32.NewProc("GetConsoleCP").Call(); r != 0 {
+			consoleReady = true
+			return
+		}
+		// A private console lets us give Xray a graceful Ctrl+Break on disconnect.
+		if r, _, _ := kernel32.NewProc("AllocConsole").Call(); r != 0 {
+			consoleReady = true
+			if w, _, _ := kernel32.NewProc("GetConsoleWindow").Call(); w != 0 {
+				syscall.NewLazyDLL("user32.dll").NewProc("ShowWindow").Call(w, 0)
+			}
+		}
+	})
+	if !consoleReady {
+		return errors.New("не удалось создать управляющую консоль TUN")
+	}
+	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP}
+	return nil
+}
+func requestTunStop(c *exec.Cmd) {
+	kernel32.NewProc("GenerateConsoleCtrlEvent").Call(syscall.CTRL_BREAK_EVENT, uintptr(c.Process.Pid))
+}

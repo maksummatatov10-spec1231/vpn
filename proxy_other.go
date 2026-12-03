@@ -19,3 +19,9 @@ func checkTun(string) error {
 func pingICMP(context.Context, string) (any, error) {
 	return nil, errors.New("ICMP в этой сборке доступен только в Windows")
 }
+
+func openVPNBinary() (string, error) {
+	return "", errors.New("эта интеграция OpenVPN доступна только в Windows")
+}
+func prepareTun(c *exec.Cmd) error { return nil }
+func requestTunStop(c *exec.Cmd)   {}

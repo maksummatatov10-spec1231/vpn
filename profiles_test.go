@@ -136,3 +136,35 @@ func TestXrayLoopback(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenVPNSafeImport(t *testing.T) {
+	raw := `client
+ dev tun
+ proto tcp-client
+ remote example.test 443
+ <ca>
+ TESTONLY
+ </ca>
+ <cert>
+ TESTONLY
+ </cert>
+ <key>
+ TESTONLY
+ </key>
+ `
+	p, e := parseOVPN(raw)
+	if e != nil || p.Protocol != "openvpn" || p.Host != "example.test" || p.Port != 443 {
+		t.Fatalf("failed to import inline profile: %v", e)
+	}
+	if !strings.Contains(str(p.Config["ovpn"]), "remote-cert-tls server") {
+		t.Fatal("missing server certificate check")
+	}
+	if _, e = parseOVPN(str(p.Config["ovpn"])); e != nil {
+		t.Fatal("could not reopen imported profile")
+	}
+	for _, unsafe := range []string{"script-security 2", "up cmd.exe", "auth-user-pass secret.txt", "plugin driver.dll", "management 127.0.0.1 5555", "ca /tmp/cert.pem"} {
+		if _, e = parseOVPN(raw + unsafe); e == nil {
+			t.Fatal("accepted unsafe profile directive")
+		}
+	}
+}

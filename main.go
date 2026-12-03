@@ -194,10 +194,20 @@ func (a *app) api(w http.ResponseWriter, r *http.Request) {
 		var p struct {
 			Text         string
 			Subscription bool
+			OpenVPN      bool
 			UserAgent    string
 		}
 		if e := decode(w, r, 3*importLimit, &p); e != nil {
 			fail(w, e)
+			return
+		}
+		if p.OpenVPN {
+			profile, e := parseOVPN(p.Text)
+			if e != nil {
+				fail(w, e)
+				return
+			}
+			reply(w, 200, Import{Profiles: []Profile{profile}})
 			return
 		}
 		if p.Subscription {
@@ -276,6 +286,23 @@ func (a *app) api(w http.ResponseWriter, r *http.Request) {
 		}
 		if e := decode(w, r, importLimit, &p); e != nil {
 			fail(w, e)
+			return
+		}
+		if raw := str(p.Config["ovpn"]); raw != "" {
+			if p.Mode != "auto" && p.Mode != "openvpn" {
+				fail(w, errors.New("для этого профиля выберите Авто или OpenVPN"))
+				return
+			}
+			profile, e := parseOVPN(raw)
+			if e != nil {
+				fail(w, e)
+				return
+			}
+			if e = a.tunnel.startOpenVPN(r.Context(), p.ID, profile); e != nil {
+				fail(w, e)
+				return
+			}
+			reply(w, 200, obj{"status": a.tunnel.snapshot()})
 			return
 		}
 		profile, e := fromConfig(p.Config)
