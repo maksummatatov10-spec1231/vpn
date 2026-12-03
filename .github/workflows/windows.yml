@@ -28,9 +28,6 @@ jobs:
           channel: stable
           cache: true
       - run: go test ./...
-      - name: Generate Windows runner
-        working-directory: client
-        run: flutter create --platforms=windows --project-name orbit_vpn --no-pub .
       - name: Resolve Dart packages
         working-directory: client
         run: flutter pub get
@@ -59,7 +56,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $release = 'client/build/windows/x64/runner/Release'
-          go build -trimpath -o "$release/orbit-helper.exe" .
+          go build -trimpath -ldflags=-H=windowsgui -o "$release/orbit-helper.exe" .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Invoke-WebRequest 'https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-windows-64.zip' -OutFile "$env:RUNNER_TEMP/xray.zip"
           if ((Get-FileHash "$env:RUNNER_TEMP/xray.zip").Hash.ToLower() -ne '1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d') { throw 'Xray checksum mismatch' }

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
@@ -181,11 +182,22 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         ]));
         if (group == null) return;
       }
+      if (isUrl && replace == null && group != null && group['subscription'] != null && group['subscription'] != text) {
+        if (!await confirm('Сменить подписку группы?', 'Профили из прежней подписки станут обычными профилями. Для новой подписки будет доступно обновление.')) return;
+      }
       change(() {
         final target = group ?? {'id':id(),'name':'Мои серверы','routing':true,'open':true,'servers':<dynamic>[]};
         if (group == null) groups.add(target);
         if (replace != null) { final key=replace['id'] as String; replace..clear()..addAll(profiles.single)..['id']=key; delays.remove(key); }
-        else { for (final p in profiles) { servers(target).add({...p,'id':id()}); } }
+        else {
+          if (isUrl && target['subscription'] != text) {
+            for (final old in servers(target).cast<Json>()) { old.remove('subscribed'); }
+            target['subscription']=text;
+          }
+          for (final p in profiles) {
+            servers(target).add({...p,'id':id(), if(isUrl) 'subscribed':true});
+          }
+        }
         target['open']=true; page='servers'; if (selected.isEmpty && servers(target).isNotEmpty) selected=servers(target).first['id'] as String;
       });
       notice('Импортировано: ${profiles.length}${result['skipped']==0 ? '' : ' · пропущено: ${result['skipped']}'}');
@@ -238,10 +250,42 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     finally { if (mounted) setState(() => busy=false); }
   }
 
+  Future<void> refresh(Json group) async {
+    final url = group['subscription'] as String?;
+    if (url == null || engine == null) return;
+    final active = status['active'];
+    if (servers(group).any((s) => s['subscribed']==true && s['id']==active)) {
+      notice('Сначала отключите сервер подписки.'); return;
+    }
+    try {
+      final result=await engine!.call('import', {'text':url,'subscription':true,'userAgent':(group['ua'] as String?)?.isNotEmpty==true ? group['ua'] : ua}) as Json;
+      if (!mounted || !groups.contains(group) || group['subscription'] != url) return;
+      if (servers(group).any((s) => s['subscribed']==true && s['id']==status['active'])) {
+        notice('Сначала отключите сервер подписки.'); return;
+      }
+      final incoming=(result['profiles'] as List<dynamic>).cast<Json>();
+      change(() {
+        final rows=servers(group);
+        final old=rows.where((s)=>s['subscribed']==true).cast<Json>().toList();
+        final oldIDs={for(final s in old) jsonEncode(s['config']):s['id'] as String};
+        final replacement=<Json>[];
+        for (final s in incoming) {
+          final key=oldIDs.remove(jsonEncode(s['config']))??id();
+          replacement.add({...s,'id':key,'subscribed':true});
+        }
+        rows.removeWhere((s)=>s['subscribed']==true);rows.addAll(replacement);
+        if (old.any((s)=>s['id']==selected) && !rows.any((s)=>s['id']==selected)) selected=replacement.first['id'] as String;
+      });
+      notice('Подписка обновлена: ${incoming.length}${result['skipped']==0?'':' · пропущено: ${result['skipped']}'}');
+    } catch (e) { notice(clean(e)); }
+  }
+
   Future<void> groupAction(Json g,String action) async {
     final position=groups.indexOf(g);
     switch (action) {
       case 'add': await importDialog(group:g);
+      case 'refresh': await refresh(g);
+      case 'copy': await Clipboard.setData(ClipboardData(text:g['subscription'] as String)); notice('Ссылка скопирована.');
       case 'rename': final s=await prompt('Переименовать группу','Название',initial:g['name'] as String); if (s!=null && s.isNotEmpty) change(() => g['name']=s);
       case 'agent': final s=await prompt('User-Agent группы','Оставьте пустым для общего значения',initial:g['ua'] as String? ?? ''); if (s!=null) change(() => g['ua']=s);
       case 'routing': change(() => g['routing']=g['routing']==false); if (connected) notice('Правила изменятся при следующем подключении.');
@@ -267,7 +311,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       case 'down': if (idx<list.length-1) change(() => list.insert(idx+1,list.removeAt(idx)));
       case 'move':
         final dest=await showDialog<Json>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('Переместить в группу'),children:[for(final target in groups.where((x)=>x!=g)) SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,target),child:Text(target['name'] as String))]));
-        if(dest!=null) change(() {list.remove(s);servers(dest).add(s);dest['open']=true;});
+        if(dest!=null) change(() {list.remove(s);s.remove('subscribed');servers(dest).add(s);dest['open']=true;});
       case 'delete':
         if (locked) { notice('Сначала отключите сервер.'); return; }
         if (await confirm('Удалить сервер?', 'Профиль «${s['name']}» будет удалён.')) change(() {list.remove(s); if(selected==s['id']) selected='';});
@@ -292,7 +336,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     Row(children:[const SizedBox(width:10),Icon(Icons.desktop_windows_outlined,size:16,color:secondary),const SizedBox(width:9),Text('Windows · 0.1',style:TextStyle(color:secondary,fontSize:12))]),
   ]));
   Widget panel(Widget child,{EdgeInsetsGeometry? padding}) => Container(decoration:BoxDecoration(color:surface,borderRadius:BorderRadius.circular(19),border:Border.all(color:colors.outlineVariant.withValues(alpha:.6))),padding:padding,child:child);
-  List<(String, String)> groupActions(Json g) => [('add','Добавить серверы'),('rename','Переименовать'),('agent','User-Agent группы'),('routing',g['routing']==false?'Включить маршрутизацию':'Выключить маршрутизацию'),('up','Переместить выше'),('down','Переместить ниже'),('clear','Очистить группу'),('delete','Удалить группу')];
+  List<(String, String)> groupActions(Json g) => [('add','Добавить серверы'), if(g['subscription']!=null) ...[('refresh','Обновить подписку'),('copy','Копировать URL')],('rename','Переименовать'),('agent','User-Agent группы'),('routing',g['routing']==false?'Включить маршрутизацию':'Выключить маршрутизацию'),('up','Переместить выше'),('down','Переместить ниже'),('clear','Очистить группу'),('delete','Удалить группу')];
   Widget pop(List<(String,String)> commands,ValueChanged<String> action) => PopupMenuButton<String>(tooltip:'Действия',onSelected:action,itemBuilder:(_)=>[for(final (id,title) in commands) PopupMenuItem(value:id,child:Text(title))]);
   Widget tag(String text,{Color? hue}) { final c=hue??colors.primary;return Container(padding:const EdgeInsets.symmetric(horizontal:9,vertical:4),decoration:BoxDecoration(color:c.withValues(alpha:.1),borderRadius:BorderRadius.circular(20)),child:Text(text,style:TextStyle(color:c,fontSize:11,fontWeight:FontWeight.w700))); }
   Widget serverRow(Json g,Json s) {
