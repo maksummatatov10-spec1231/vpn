@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
+
+import 'bridge_json.dart';
 
 typedef Json = Map<String, dynamic>;
 
@@ -26,12 +27,12 @@ class Bridge implements Engine {
     ..connectionTimeout = const Duration(seconds: 5)
     ..findProxy = (_) => 'DIRECT';
 
-  static Future<Bridge> start() async {
+  static Future<Bridge> start({String? helperPath}) async {
     if (!Platform.isWindows) {
       throw StateError('Сетевой движок пока доступен только для Windows.');
     }
-    final executable = File(Platform.resolvedExecutable).parent.uri.resolve('orbit-helper.exe');
-    final p = await Process.start(executable.toFilePath(), const []);
+    final executable = helperPath ?? File(Platform.resolvedExecutable).parent.uri.resolve('orbit-helper.exe').toFilePath();
+    final p = await Process.start(executable, const []);
     final handshake = Completer<Json>();
     final errors = StringBuffer();
     p.stderr.transform(utf8.decoder).listen((s) { if (errors.length < 1024) errors.write(s); });
@@ -62,7 +63,7 @@ class Bridge implements Engine {
     cancel?.add(abort);
     try {
     final encoded = switch(path) {
-      'save' || 'import' || 'connect' => await Isolate.run(() => jsonEncode(body)),
+      'save' || 'import' || 'connect' => await encodeBridgeJson(body),
       _ => jsonEncode(body),
     };
     if (cancel?.cancelled == true) throw StateError('Проверка отменена');
@@ -76,7 +77,7 @@ class Bridge implements Engine {
       req.abort(); throw TimeoutException('Движок не ответил вовремя.');
     });
     final responseText = await response.transform(utf8.decoder).join();
-    final result = responseText.length >= 32768 ? await Isolate.run(() => jsonDecode(responseText)) : jsonDecode(responseText);
+    final result = await decodeBridgeJson(responseText);
     if (response.statusCode != 200) throw StateError((result as Json)['error']?.toString() ?? 'Ошибка движка.');
     return result;
     } finally {cancel?.remove(abort);}
