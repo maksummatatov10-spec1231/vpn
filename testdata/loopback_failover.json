@@ -6,6 +6,7 @@
     {"protocol":"vless","tag":"backup-node","settings":{"vnext":[{"address":"backup.example.test","port":443,"users":[{"id":"11111111-2222-4333-8444-555555555555","encryption":"none"}]}]}},
     {"protocol":"loopback","tag":"fallback-dispatch","settings":{"inboundTag":"backup-internal"}}
   ],
+  "observatory": {"subjectSelector":["main-"],"probeURL":"http://127.0.0.1:1/probe","probeInterval":"5m"},
   "routing": {
     "balancers": [
       {"tag":"main","selector":["main-"],"fallbackTag":"fallback-dispatch","strategy":{"type":"random"}},

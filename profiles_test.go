@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -163,6 +164,13 @@ func TestXrayLoopback(t *testing.T) {
 	parsed, err := parseImport(bound)
 	if err != nil {
 		t.Fatal(err)
+	}
+	testConfig, _ := json.Marshal(configForMode(parsed.Profiles[0], 21980, true, "proxy"))
+	checkFallback := exec.CommandContext(ctx, binary, "run", "-test", "-c", "stdin:")
+	checkFallback.Stdin = bytes.NewReader(testConfig)
+	checkFallback.Dir = filepath.Dir(binary)
+	if diagnostics, err := checkFallback.CombinedOutput(); err != nil {
+		t.Fatalf("synthetic failover config: %v %s", err, diagnostics)
 	}
 	cmd, exited, proxyPort, err := launchCore(ctx, binary, parsed.Profiles[0], true, "proxy")
 	if err != nil {
