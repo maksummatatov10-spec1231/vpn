@@ -82,6 +82,24 @@ class ProbeTest {
         assertEquals("[\"dns-internal\",\"dns-upstream\"]",rules.getJSONObject(1).getJSONArray("inboundTag").toString())
     }
 
+    @Test fun lteStyleLoopbackFailoverSurvivesImportAndRejectsCycles() {
+        val fixture=InstrumentationRegistry.getInstrumentation().context.assets.open("loopback_failover.json")
+            .bufferedReader().use {it.readText()}
+        fun importText(text:String) = AndroidCore.import(context,JSONObject().put("text",text)).getJSONArray("profiles")
+        val profiles=importText(fixture)
+        assertEquals(1,profiles.length())
+        val saved=profiles.getJSONObject(0).getJSONObject("config")
+        val prepared=AndroidCore.prepareConfig(saved,true,7,"unused")
+        val rules=prepared.getJSONObject("routing").getJSONArray("rules")
+        assertEquals("backup-internal",rules.getJSONObject(0).getJSONArray("inboundTag").getString(0))
+        assertEquals("tun",rules.getJSONObject(1).getJSONArray("inboundTag").getString(0))
+        assertEquals("loopback",prepared.getJSONArray("outbounds").getJSONObject(2).getString("protocol"))
+        assertEquals(1,AndroidCore.prepareConfig(saved,false,7,"unused").getJSONArray("outbounds").length())
+        val cycle=fixture.replace("\"fallbackTag\":\"backup-node\"","\"fallbackTag\":\"fallback-dispatch\"")
+        assertTrue(cycle!=fixture)
+        assertTrue(runCatching {importText(cycle)}.isFailure)
+    }
+
     @Test fun privateProcessReturnsValidationErrorOverBinder() {
         val done=CountDownLatch(1)
         var error:String?=null

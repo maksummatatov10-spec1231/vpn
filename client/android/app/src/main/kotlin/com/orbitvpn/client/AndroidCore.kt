@@ -43,7 +43,7 @@ internal object AndroidCore {
     @Volatile private var protector: ((Int) -> Boolean)? = null
     @Volatile private var controller: Any? = null
     private val outboundProtocols = setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "socks", "http")
-    private val auxiliaryProtocols = setOf("freedom", "blackhole", "dns")
+    private val auxiliaryProtocols = setOf("freedom", "blackhole", "dns", "loopback")
     private val prohibited = setOf("certificatefile", "keyfile", "masterkeylog", "echserverkeys", "echsockopt", "echkeyset", "echforcequery", "masquerade", "customfile", "filename", "redirect", "sendthrough", "downloadsettings", "interface", "tproxy", "acceptproxyprotocol", "verifyclientcertificate", "dialerproxy", "unix", "securitykeyfile", "file")
 
     fun bootstrap(context: Context) = synchronized(operations) {
@@ -116,7 +116,7 @@ internal object AndroidCore {
         if(tags.isNotEmpty()) config.put("orbitInboundTags",JSONArray(tags.toList()))
         if(!safe(config))return null
         val outs=config.optJSONArray("outbounds")?:return null
-        if(outs.length() !in 1..128)return null
+        if(outs.length() !in 1..128 || !safeLoopback(config,outs,tags))return null
         var result: JSONObject?=null
         for(index in 0 until outs.length()) {
             val o=outs.optJSONObject(index)?:return null
@@ -135,6 +135,58 @@ internal object AndroidCore {
             }
         }
         return result
+    }
+    // Loopback is an internal redispatch. Its first rule must send it to a
+    // terminal balancer that cannot select another loopback or itself.
+    private fun safeLoopback(config:JSONObject, outs:JSONArray, aliases:Set<String>):Boolean {
+        fun canonical(obj:JSONObject?,vararg names:String) = obj==null || obj.keys().asSequence().none { key -> names.any {it!=key && it.equals(key,true)} }
+        fun text(obj:JSONObject?,key:String) = (obj?.opt(key) as? String).orEmpty()
+        val all=(0 until outs.length()).map { outs.optJSONObject(it) ?: return false }
+        if(all.any {!canonical(it,"protocol")})return false
+        val loops=all.filter {text(it,"protocol")=="loopback"}
+        if(loops.isEmpty())return true
+        val loop=loops.singleOrNull() ?: return false
+        if(loop.length()!=3 || text(loop,"tag").isEmpty())return false
+        val settings=loop.optJSONObject("settings") ?: return false
+        val tag=text(settings,"inboundTag")
+        if(settings.length()!=1 || tag.isEmpty() || tag in aliases || tag=="http" || tag=="tun")return false
+        val dns=config.optJSONObject("dns")
+        if(!canonical(dns,"tag","servers") || text(dns,"tag")==tag)return false
+        dns?.optJSONArray("servers")?.let { servers ->
+            for(i in 0 until servers.length()) {
+                val server=servers.optJSONObject(i)
+                if(!canonical(server,"tag") || text(server,"tag")==tag)return false
+            }
+        }
+        val routing=config.optJSONObject("routing") ?: return false
+        if(!canonical(routing,"rules","balancers","script") || !routing.isNull("script"))return false
+        val first=routing.optJSONArray("rules")?.optJSONObject(0) ?: return false
+        val inbound=first.optJSONArray("inboundTag") ?: return false
+        val target=text(first,"balancerTag")
+        if(first.length()!=3 || text(first,"type")!="field" || inbound.length()!=1 || inbound.opt(0)!=tag || target.isEmpty())return false
+        val protocols=mutableMapOf<String,String>()
+        for(out in all) {
+            if(!canonical(out,"tag","proxySettings") || !out.isNull("proxySettings"))return false
+            val name=text(out,"tag")
+            if(name.isNotEmpty() && protocols.put(name,text(out,"protocol"))!=null)return false
+        }
+        val balancers=routing.optJSONArray("balancers") ?: return false
+        var found=false
+        for(i in 0 until balancers.length()) {
+            val b=balancers.optJSONObject(i) ?: return false
+            if(!canonical(b,"tag","selector","fallbackTag"))return false
+            val prefixes=b.optJSONArray("selector") ?: return false
+            val selectors=(0 until prefixes.length()).map { prefixes.opt(it) as? String ?: return false }
+            if(selectors.isEmpty() || selectors.any {it.isEmpty() || ',' in it})return false
+            if(text(b,"tag")!=target)continue
+            if(found)return false
+            found=true
+            val fallback=text(b,"fallbackTag")
+            if(fallback.isNotEmpty() && (protocols[fallback] ?: "") !in outboundProtocols)return false
+            val matched=protocols.filterKeys { name -> selectors.any {name.startsWith(it)} }.values
+            if(matched.isEmpty() || matched.any {it !in outboundProtocols})return false
+        }
+        return found
     }
     private fun decode64(s: String): String? = sequenceOf(Base64.DEFAULT,Base64.URL_SAFE).mapNotNull { mode -> runCatching { String(Base64.decode(s, mode),Charsets.UTF_8) }.getOrNull() }.firstOrNull()
     fun import(context: Context, request: JSONObject): JSONObject {

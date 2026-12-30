@@ -75,7 +75,14 @@ func validHost(h string) bool {
 }
 func protocolAllowed(s string) bool {
 	switch s {
-	case "vless", "vmess", "trojan", "shadowsocks", "hysteria", "socks", "http", "freedom", "blackhole", "dns":
+	case "vless", "vmess", "trojan", "shadowsocks", "hysteria", "socks", "http", "freedom", "blackhole", "dns", "loopback":
+		return true
+	}
+	return false
+}
+func auxiliaryProtocol(protocol string) bool {
+	switch protocol {
+	case "freedom", "blackhole", "dns", "loopback":
 		return true
 	}
 	return false
@@ -384,7 +391,7 @@ func fromConfig(c obj) (Profile, error) {
 		return Profile{}, invalid
 	}
 	outs := array(cfg["outbounds"])
-	if len(outs) == 0 || len(outs) > 128 {
+	if len(outs) == 0 || len(outs) > 128 || !safeLoopback(cfg, outs) {
 		return Profile{}, invalid
 	}
 	profile := Profile{Config: cfg}
@@ -395,7 +402,7 @@ func fromConfig(c obj) (Profile, error) {
 		if !protocolAllowed(protocol) {
 			return Profile{}, invalid
 		}
-		if protocol == "freedom" || protocol == "blackhole" || protocol == "dns" {
+		if auxiliaryProtocol(protocol) {
 			if i == 0 {
 				return Profile{}, invalid
 			}

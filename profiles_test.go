@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -151,6 +153,35 @@ func TestXrayLoopback(t *testing.T) {
 		}
 	}
 
+	// Force the main balancer to have no candidates, then use Xray's internal
+	// fallback dispatch to reach the backup via the real HTTP proxy listener.
+	fixture, err := os.ReadFile("testdata/loopback_failover.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound := strings.NewReplacer(`"address":"main.example.test","port":443`, `"address":"127.0.0.1","port":1`, `"address":"backup.example.test","port":443`, `"address":"127.0.0.1","port":`+strconv.Itoa(port), "11111111-2222-4333-8444-555555555555", testID, `"selector":["main-"]`, `"selector":["no-match-"]`).Replace(string(fixture))
+	parsed, err := parseImport(bound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd, exited, proxyPort, err := launchCore(ctx, binary, parsed.Profiles[0], true, "proxy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); <-exited }()
+	proxy := &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(proxyPort))}
+	tr := &http.Transport{Proxy: http.ProxyURL(proxy), TLSClientConfig: &tls.Config{RootCAs: roots}}
+	defer tr.CloseIdleConnections()
+	res, err := (&http.Client{Transport: tr, Timeout: 3 * time.Second}).Get(httpTarget.URL)
+	if err != nil {
+		t.Fatalf("fallback HTTPS: %v", err)
+	}
+	defer res.Body.Close()
+	bodyBytes, err := io.ReadAll(res.Body)
+	if err != nil || string(bodyBytes) != "through-xray" {
+		t.Fatalf("fallback response: %d %v", res.StatusCode, err)
+	}
+
 	if os.PathSeparator == '\\' {
 		tunBytes, _ := json.Marshal(configForMode(profile, port, false, "tun"))
 		check := exec.CommandContext(ctx, binary, "run", "-test", "-c", "stdin:")
@@ -250,6 +281,47 @@ func TestBalancedProfileRouting(t *testing.T) {
 		cmd.Dir = filepath.Dir(binary)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("core rejected synthetic balanced profile: %v %s", err, out)
+		}
+	}
+}
+
+func TestLoopbackFailoverImport(t *testing.T) {
+	fixture, err := os.ReadFile("testdata/loopback_failover.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	imported, err := parseImport(string(fixture))
+	if err != nil || len(imported.Profiles) != 1 {
+		t.Fatalf("import: %v", err)
+	}
+	stored, err := fromConfig(imported.Profiles[0].Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"proxy", "tun"} {
+		cfg := configForMode(stored, 21980, true, mode)
+		rules := array(object(cfg["routing"])["rules"])
+		if len(array(cfg["outbounds"])) != 3 || fmt.Sprint(object(rules[0])["inboundTag"]) != "[backup-internal]" || !slices.Contains(array(object(rules[1])["inboundTag"]), any("http")) {
+			t.Fatal("lost fallback or inbound mapping")
+		}
+	}
+	if len(array(configForMode(stored, 21980, false, "proxy")["outbounds"])) != 1 {
+		t.Fatal("fallback leaked into single-node mode")
+	}
+	for _, tc := range []struct{ old, new string }{
+		{`"fallbackTag":"backup-node"`, `"fallbackTag":"fallback-dispatch"`},
+		{`"selector":["backup-"]`, `"selector":["fallback-"]`},
+		{`"inboundTag":"backup-internal"`, `"inboundTag":"http"`},
+		{`"inboundTag":["backup-internal"]`, `"inboundTag":["backup-internal"],"network":"tcp"`},
+		{`"fallbackTag":"backup-node"`, `"FallbackTag":"fallback-dispatch","fallbackTag":"backup-node"`},
+		{`"protocol":"vless","tag":"backup-node"`, `"protocol":"vless","tag":"backup-node","proxySettings":{"tag":"fallback-dispatch"}`},
+	} {
+		bad := strings.Replace(string(fixture), tc.old, tc.new, 1)
+		if bad == string(fixture) {
+			t.Fatalf("broken test: %s", tc.old)
+		}
+		if _, err := parseImport(bad); err == nil {
+			t.Fatalf("accepted unsafe fallback: %s", tc.new)
 		}
 	}
 }
