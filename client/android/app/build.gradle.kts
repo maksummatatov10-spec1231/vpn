@@ -17,6 +17,7 @@ android {
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = JavaVersion.VERSION_17.toString() }
+    sourceSets.getByName("androidTest").assets.srcDir("../../../testdata")
     buildTypes {
         release {
             signingConfig = signingConfigs.getByName("debug") // Sideload build; not a Play Store signing key.

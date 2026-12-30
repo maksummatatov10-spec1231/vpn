@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - 'client/android/**'
+      - 'testdata/**'
       - 'client/lib/**'
       - 'client/pubspec.yaml'
       - '.github/workflows/android.yml'

@@ -36,3 +36,7 @@ The Windows workflow publishes PNGs captured by Flutter at desktop (1320 × 820)
 Go 1.26.x: `go test -race ./...`. The opt-in `TestXrayLoopback` uses two instances of real Xray, a synthetic VLESS credential, and a local HTTP endpoint. Run it with `ORBIT_TEST_XRAY` set to an official Xray executable; the Windows workflow sets this automatically. It checks the TUN configuration schema, not a real system-wide TUN session. No user attachments are used by CI.
 
 Windows: install Flutter 3.38.9 (which includes Dart) and Visual Studio with Desktop development with C++. In `client/`, use `flutter pub get`, `flutter analyze`, `flutter test` and `flutter build windows --release`. Build the helper with `go build -o client/build/windows/x64/runner/Release/orbit-helper.exe .` from the repository root and follow the Xray bundling step in `.github/workflows/windows.yml`.
+
+## Design notes
+
+[Happ compatibility and migration review (Russian)](docs/happ-review.ru.md).

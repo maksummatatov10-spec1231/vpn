@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -189,6 +190,66 @@ func TestOpenVPNSafeImport(t *testing.T) {
 	for _, unsafe := range []string{"script-security 2", "up cmd.exe", "auth-user-pass secret.txt", "plugin driver.dll", "management 127.0.0.1 5555", "ca /tmp/cert.pem"} {
 		if _, e = parseOVPN(raw + unsafe); e == nil {
 			t.Fatal("accepted unsafe profile directive")
+		}
+	}
+}
+
+func TestBalancedProfileRouting(t *testing.T) {
+	fixture, err := os.ReadFile("testdata/balanced_profile.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := parseImport(string(fixture))
+	if err != nil || len(result.Profiles) != 1 {
+		t.Fatalf("expected one compound profile: %v", err)
+	}
+	encoded, err := json.Marshal(result.Profiles[0].Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved obj
+	if err = json.Unmarshal(encoded, &saved); err != nil {
+		t.Fatal(err)
+	}
+	p, err := fromConfig(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Config["inbounds"] != nil {
+		t.Fatal("imported listeners must not survive")
+	}
+	check := func(c obj, want string) {
+		t.Helper()
+		if c["orbitInboundTags"] != nil || len(array(c["outbounds"])) != 3 || c["burstObservatory"] == nil {
+			t.Fatal("incorrect runtime projection")
+		}
+		routing := object(c["routing"])
+		rules := array(routing["rules"])
+		if len(array(routing["balancers"])) != 1 || str(object(rules[2])["balancerTag"]) != "best" {
+			t.Fatal("balancer lost")
+		}
+		if got := fmt.Sprint(object(rules[0])["inboundTag"]); got != want {
+			t.Fatalf("inbound mapping: %s", got)
+		}
+		if got := fmt.Sprint(object(rules[1])["inboundTag"]); got != "[dns-internal dns-upstream]" {
+			t.Fatal("internal DNS rules modified")
+		}
+	}
+	proxy := configForMode(p, 21980, true, "proxy")
+	check(proxy, "[http]")
+	check(configForMode(p, 21980, true, "tun"), "[http tun]")
+	check(proxy, "[http]")
+	direct := configForMode(p, 21980, false, "proxy")
+	if direct["routing"] != nil || len(array(direct["outbounds"])) != 1 {
+		t.Fatal("routing-off behavior changed")
+	}
+	if binary := os.Getenv("ORBIT_TEST_XRAY"); binary != "" {
+		b, _ := json.Marshal(proxy)
+		cmd := exec.CommandContext(t.Context(), binary, "run", "-test", "-c", "stdin:")
+		cmd.Stdin = strings.NewReader(string(b))
+		cmd.Dir = filepath.Dir(binary)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("core rejected synthetic balanced profile: %v %s", err, out)
 		}
 	}
 }

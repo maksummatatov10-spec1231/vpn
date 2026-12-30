@@ -190,7 +190,9 @@ func (t *tunnel) close() error {
 func runtimeConfig(p Profile, port int, routing bool) obj {
 	c := obj{}
 	for k, v := range p.Config {
-		c[k] = v
+		if k != "orbitInboundTags" {
+			c[k] = v
+		}
 	}
 	if !routing {
 		delete(c, "routing")
@@ -205,6 +207,13 @@ func runtimeConfig(p Profile, port int, routing bool) obj {
 }
 func configForMode(p Profile, port int, routing bool, mode string) obj {
 	c := runtimeConfig(p, port, routing)
+	capture := []string{"http"}
+	if mode == "tun" {
+		capture = append(capture, "tun")
+	}
+	if routing {
+		rebindImportedRules(c, array(p.Config["orbitInboundTags"]), capture)
+	}
 	if mode == "tun" {
 		c["inbounds"] = append(array(c["inbounds"]), obj{"tag": "tun", "protocol": "tun", "settings": obj{
 			"name": "Orbit VPN", "mtu": 1500, "gateway": []string{"172.30.238.1/30", "fd57:72b5:13f2::1/126"},
@@ -214,6 +223,67 @@ func configForMode(p Profile, port int, routing bool, mode string) obj {
 	}
 	return c
 }
+
+// Keep DNS-generated traffic rules intact and replace only references to
+// discarded client listeners. Preserve rule order and balancer selectors.
+func rebindImportedRules(config obj, tags []any, capture []string) {
+	routing := object(config["routing"])
+	oldRules := array(routing["rules"])
+	if len(tags) == 0 || len(oldRules) == 0 {
+		return
+	}
+	aliases := map[string]bool{}
+	for _, raw := range tags {
+		aliases[str(raw)] = true
+	}
+	dns := object(config["dns"])
+	delete(aliases, str(dns["tag"]))
+	for _, raw := range array(dns["servers"]) {
+		delete(aliases, str(object(raw)["tag"]))
+	}
+	copyObject := func(m obj) obj {
+		n := obj{}
+		for k, v := range m {
+			n[k] = v
+		}
+		return n
+	}
+	rules := make([]any, 0, len(oldRules))
+	for _, raw := range oldRules {
+		rule := object(raw)
+		replace := false
+		for _, tag := range array(rule["inboundTag"]) {
+			replace = replace || aliases[str(tag)]
+		}
+		if !replace {
+			rules = append(rules, raw)
+			continue
+		}
+		seen := map[string]bool{}
+		tags := []any{}
+		add := func(tag string) {
+			if tag != "" && !seen[tag] {
+				seen[tag] = true
+				tags = append(tags, tag)
+			}
+		}
+		for _, tag := range array(rule["inboundTag"]) {
+			if !aliases[str(tag)] {
+				add(str(tag))
+			}
+		}
+		for _, tag := range capture {
+			add(tag)
+		}
+		next := copyObject(rule)
+		next["inboundTag"] = tags
+		rules = append(rules, next)
+	}
+	updated := copyObject(routing)
+	updated["rules"] = rules
+	config["routing"] = updated
+}
+
 func launchCore(ctx context.Context, binary string, p Profile, routing bool, mode string) (*exec.Cmd, chan error, int, error) {
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {

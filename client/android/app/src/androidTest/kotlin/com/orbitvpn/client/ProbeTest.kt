@@ -63,6 +63,25 @@ class ProbeTest {
         }
     }
 
+    @Test fun balancedJsonKeepsRoutingWithoutImportedListeners() {
+        val fixture=InstrumentationRegistry.getInstrumentation().context.assets.open("balanced_profile.json")
+            .bufferedReader().use {it.readText()}
+        val imported=AndroidCore.import(context,JSONObject().put("text",fixture)).getJSONArray("profiles")
+        assertEquals(1,imported.length())
+        val saved=JSONObject(imported.getJSONObject(0).getJSONObject("config").toString())
+        assertFalse(saved.has("inbounds"))
+        val prepared=AndroidCore.prepareConfig(saved,true,7,"unused")
+        assertFalse(prepared.has("orbitInboundTags"))
+        assertEquals(1,prepared.getJSONArray("inbounds").length())
+        assertEquals(3,prepared.getJSONArray("outbounds").length())
+        assertTrue(prepared.has("burstObservatory"))
+        val routing=prepared.getJSONObject("routing")
+        assertEquals(1,routing.getJSONArray("balancers").length())
+        val rules=routing.getJSONArray("rules")
+        assertEquals("[\"tun\"]",rules.getJSONObject(0).getJSONArray("inboundTag").toString())
+        assertEquals("[\"dns-internal\",\"dns-upstream\"]",rules.getJSONObject(1).getJSONArray("inboundTag").toString())
+    }
+
     @Test fun privateProcessReturnsValidationErrorOverBinder() {
         val done=CountDownLatch(1)
         var error:String?=null

@@ -504,6 +504,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         TextButton(onPressed:(){Navigator.pop(ctx);onProbe();},child:const Text('Повторить'))],
     )),borderRadius:BorderRadius.circular(7),child:badge));
   });
+  String profileSubtitle(Json server) {
+    final config=server['config'];
+    final routing=config is Map?config['routing']:null;
+    final balancers=routing is Map?routing['balancers']:null;
+    if(balancers is List && balancers.isNotEmpty) return 'XRAY · БАЛАНСИРОВЩИК';
+    return '${server['protocol']}  ·  ${server['network']}  ·  ${server['security']}'.toUpperCase();
+  }
   Widget serverRow(Json g,Json s) {
     final key=s['id'] as String;
     final active=key==selected;
@@ -511,7 +518,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       onTap:()=>change(()=>selected=key,structural:false),
       child:Container(decoration:BoxDecoration(border:Border(bottom:BorderSide(color:colors.outlineVariant.withValues(alpha:.36)),left:BorderSide(color:active?colors.primary:Colors.transparent,width:3))),padding:const EdgeInsets.fromLTRB(13,0,6,0),child:Row(children:[
         Container(width:34,height:34,decoration:BoxDecoration(color:colors.primary.withValues(alpha:.1),borderRadius:BorderRadius.circular(9)),child:Icon(active?Icons.radio_button_checked:Icons.language_rounded,size:17,color:colors.primary)),const SizedBox(width:10),
-        Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[Text(s['name'] as String,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w700,fontSize:14)),const SizedBox(height:2),Text('${s['protocol']}  ·  ${s['network']}  ·  ${s['security']}'.toUpperCase(),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:10,color:secondary,letterSpacing:.5))])),
+        Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[Text(s['name'] as String,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w700,fontSize:14)),const SizedBox(height:2),Text(profileSubtitle(s),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:10,color:secondary,letterSpacing:.5))])),
         const SizedBox(width:5),latency(key,onProbe:()=>unawaited(measure((group:g,server:s)))),
         pop([('ping','Проверить пинг'),('rename','Переименовать'),('replace','Заменить'),('up','Выше'),('down','Ниже'),if(groups.length>1) ('move','В другую группу'),('delete','Удалить')],(action)=>unawaited(serverAction(g,s,action))),
       ])),

@@ -100,6 +100,20 @@ internal object AndroidCore {
         for(key in listOf("outbounds","routing","dns","observatory","burstObservatory")) {
             if(!candidate.isNull(key)) config.put(key,candidate.opt(key))
         }
+        val tags=linkedSetOf<String>()
+        fun addTag(tag:String) {
+            if(tags.size<128 && tag.isNotEmpty() && tag.length<=128 && tag.none { it=='\r'||it=='\n'||it=='\u0000' }) tags.add(tag)
+        }
+        candidate.optJSONArray("orbitInboundTags")?.let { old ->
+            for (i in 0 until old.length()) (old.opt(i) as? String)?.let(::addTag)
+        }
+        candidate.optJSONArray("inbounds")?.let { inbounds ->
+            for (i in 0 until inbounds.length()) {
+                val inbound=inbounds.optJSONObject(i) ?: continue
+                if(inbound.optString("protocol") in setOf("http","socks","mixed","tun")) addTag(inbound.optString("tag"))
+            }
+        }
+        if(tags.isNotEmpty()) config.put("orbitInboundTags",JSONArray(tags.toList()))
         if(!safe(config))return null
         val outs=config.optJSONArray("outbounds")?:return null
         if(outs.length() !in 1..128)return null
@@ -124,7 +138,6 @@ internal object AndroidCore {
     }
     private fun decode64(s: String): String? = sequenceOf(Base64.DEFAULT,Base64.URL_SAFE).mapNotNull { mode -> runCatching { String(Base64.decode(s, mode),Charsets.UTF_8) }.getOrNull() }.firstOrNull()
     fun import(context: Context, request: JSONObject): JSONObject {
-        bootstrap(context)
         var raw=if(request.optBoolean("subscription"))fetch(request.optString("text"),request.optString("userAgent")) else request.optString("text")
         require(raw.toByteArray(Charsets.UTF_8).size<=MAX_IMPORT){"Файл больше 2 МБ"}
         raw=raw.trim().trimStart('\uFEFF').lineSequence().dropWhile {it.isBlank()||it.startsWith("#")}.joinToString("\n").trim()
@@ -136,7 +149,9 @@ internal object AndroidCore {
         }
         if(raw.startsWith('{') || raw.startsWith('[')) {
             if(raw.startsWith('{')) add(JSONObject(raw)) else {val list=JSONArray(raw);for(i in 0 until list.length())add(list.optJSONObject(i))}
-        } else for(part in raw.lineSequence()) {
+        } else {
+          bootstrap(context)
+          for(part in raw.lineSequence()) {
             val line=part.trim()
             if(line.isEmpty()||line.startsWith('#'))continue
             if(profiles.length()>=1500){skipped++;continue}
@@ -149,14 +164,17 @@ internal object AndroidCore {
                 cfg.put("remarks",name)
             }.getOrNull()
             add(converted)
+          }
         }
         require(profiles.length()>0){"Не найдено поддерживаемых открытых профилей Xray"}
         return JSONObject().put("profiles",profiles).put("skipped",skipped)
     }
 
     fun prepareConfig(config: JSONObject, routing: Boolean, fd: Int, assetDir: String): JSONObject {
-        val p=extract(config)?:error("Некорректный профиль Xray")
+        val p=extract(JSONObject(config.toString()))?:error("Некорректный профиль Xray")
         val clean=p.getJSONObject("config")
+        val inboundTags=clean.remove("orbitInboundTags") as? JSONArray
+        if(routing && inboundTags!=null) rebindImportedRules(clean,inboundTags)
         if(!routing) {
             listOf("routing","dns","observatory","burstObservatory").forEach(clean::remove)
             clean.put("outbounds",JSONArray().put(clean.getJSONArray("outbounds").getJSONObject(0)))
@@ -165,6 +183,21 @@ internal object AndroidCore {
             .put("sniffing",JSONObject().put("enabled",true).put("routeOnly",true).put("destOverride",JSONArray(listOf("http","tls","quic"))))
         return clean.put("inbounds",JSONArray().put(tun)).put("log",JSONObject().put("loglevel","none"))
             .put("env",JSONObject().put("xray.tun.fd",fd.toString()).put("xray.location.asset",assetDir))
+    }
+    private fun rebindImportedRules(config:JSONObject, tags:JSONArray) {
+        val rules=config.optJSONObject("routing")?.optJSONArray("rules") ?: return
+        val aliases=(0 until tags.length()).map {tags.optString(it)}.toMutableSet()
+        val dns=config.optJSONObject("dns")
+        dns?.optString("tag")?.let { aliases.remove(it) }
+        dns?.optJSONArray("servers")?.let { servers ->
+            for(i in 0 until servers.length()) servers.optJSONObject(i)?.optString("tag")?.let { aliases.remove(it) }
+        }
+        for(i in 0 until rules.length()) {
+            val rule=rules.optJSONObject(i) ?: continue
+            val inbound=rule.optJSONArray("inboundTag") ?: continue
+            val refs=(0 until inbound.length()).map {inbound.optString(it)}
+            if(refs.any {it in aliases}) rule.put("inboundTag", JSONArray((refs.filterNot {it in aliases}+"tun").distinct()))
+        }
     }
     fun start(context: Context, config: JSONObject, protect: (Int)->Boolean) = synchronized(operations) {
         bootstrap(context)

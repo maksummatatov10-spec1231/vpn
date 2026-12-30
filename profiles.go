@@ -344,6 +344,31 @@ func safeFields(v any, depth int) bool {
 	}
 	return true
 }
+
+// Only remember listener tags; never use addresses, ports or settings from an
+// imported inbound. Metadata survives save/load and is removed before Xray.
+func importedInboundTags(c obj) []any {
+	seen := map[string]bool{}
+	tags := []any{}
+	add := func(tag string) {
+		if tag != "" && len(tag) <= 128 && !strings.ContainsAny(tag, "\x00\r\n") && !seen[tag] && len(tags) < 128 {
+			seen[tag] = true
+			tags = append(tags, tag)
+		}
+	}
+	for _, raw := range array(c["orbitInboundTags"]) {
+		add(str(raw))
+	}
+	for _, raw := range array(c["inbounds"]) {
+		in := object(raw)
+		switch str(in["protocol"]) {
+		case "http", "socks", "mixed", "tun":
+			add(str(in["tag"]))
+		}
+	}
+	return tags
+}
+
 func fromConfig(c obj) (Profile, error) {
 	invalid := errors.New("профиль не содержит поддерживаемый безопасный сервер Xray")
 	cfg := obj{}
@@ -351,6 +376,9 @@ func fromConfig(c obj) (Profile, error) {
 		if v, ok := c[k]; ok && v != nil {
 			cfg[k] = v
 		}
+	}
+	if tags := importedInboundTags(c); len(tags) > 0 {
+		cfg["orbitInboundTags"] = tags
 	}
 	if !safeFields(cfg, 0) {
 		return Profile{}, invalid

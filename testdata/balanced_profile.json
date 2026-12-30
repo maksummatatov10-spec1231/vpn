@@ -1,0 +1,22 @@
+{
+  "remarks": "Synthetic balancer",
+  "inbounds": [
+    {"protocol":"socks","tag":"legacy-socks","listen":"127.0.0.1","port":12080},
+    {"protocol":"http","tag":"legacy-http","listen":"127.0.0.1","port":12081}
+  ],
+  "outbounds": [
+    {"protocol":"vless","tag":"node-a","settings":{"vnext":[{"address":"alpha.example.test","port":443,"users":[{"id":"11111111-2222-4333-8444-555555555555","encryption":"none"}]}]}},
+    {"protocol":"vless","tag":"node-b","settings":{"vnext":[{"address":"beta.example.test","port":443,"users":[{"id":"11111111-2222-4333-8444-555555555555","encryption":"none"}]}]}},
+    {"protocol":"blackhole","tag":"deny"}
+  ],
+  "dns": {"tag":"dns-internal","servers":[{"address":"1.1.1.1","tag":"dns-upstream"}]},
+  "burstObservatory":{"subjectSelector":["node-"],"pingConfig":{"destination":"https://example.test/probe","interval":"30s","timeout":"5s","sampling":2}},
+  "routing": {
+    "balancers": [{"tag":"best","selector":["node-"],"fallbackTag":"node-a","strategy":{"type":"roundRobin"}}],
+    "rules": [
+      {"type":"field","inboundTag":["legacy-socks","legacy-http"],"port":25,"outboundTag":"deny"},
+      {"type":"field","inboundTag":["dns-internal","dns-upstream"],"balancerTag":"best"},
+      {"type":"field","network":"tcp,udp","balancerTag":"best"}
+    ]
+  }
+}

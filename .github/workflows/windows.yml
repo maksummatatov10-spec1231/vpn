@@ -4,6 +4,7 @@ on:
     paths:
       - 'client/**'
       - '*.go'
+      - 'testdata/**'
       - 'go.mod'
       - '.github/workflows/windows.yml'
   workflow_dispatch:
@@ -168,7 +169,7 @@ jobs:
         env:
           ORBIT_TEST_XRAY: ${{ steps.bundle.outputs.core }}
         run: |
-          $lines = & go test -run '^TestXrayLoopback$' -v . 2>&1 | ForEach-Object { "$_" }
+          $lines = & go test -run '^(TestXrayLoopback|TestBalancedProfileRouting)$' -v . 2>&1 | ForEach-Object { "$_" }
           $result = $LASTEXITCODE
           $lines | Write-Host
           if ($result -ne 0) {
