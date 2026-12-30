@@ -16,7 +16,7 @@ func wasKilled(err error) bool           { return err.Error() == "signal: killed
 func checkTun(string) error {
 	return errors.New("режим Wintun доступен только в Windows")
 }
-func pingICMP(context.Context, string) (any, error) {
+func pingICMP(context.Context, string) (*int64, error) {
 	return nil, errors.New("ICMP в этой сборке доступен только в Windows")
 }
 

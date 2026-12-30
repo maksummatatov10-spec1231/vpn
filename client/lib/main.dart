@@ -313,7 +313,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         if(proxyMethods.contains(checking)) 'config':s['config']};
       final e=engine!;
       final raw=(e is Bridge ? await e.request('ping',body,cancel:ticket?.signal) : await e.call('ping',body)) as Json;
-      return Quality.read(raw);
+      return Quality.read(raw,balanced:hasBalancer(s));
     }
     try {
       final result=await check(selectedMethod);
@@ -324,7 +324,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     } catch(e) {
       if (mounted && ticket?.cancelled!=true) {
         final reason=clean(e);
-        n.value=(result:Quality(samples:List<int?>.filled(attempts,null),elapsed:started.elapsedMilliseconds,method:selectedMethod,reason:reason),pending:false);
+        n.value=(result:Quality(samples:List<int?>.filled(attempts,null),elapsed:started.elapsedMilliseconds,method:selectedMethod,reason:reason,balanced:hasBalancer(s)),pending:false);
         if(!quiet) notice(reason);
       }
       return null;
@@ -454,11 +454,29 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> chooseProbe(Json g,Json s) async {
+    final method=await showDialog<String>(context:context,builder:(ctx)=>SimpleDialog(
+      title:const Text('Метод проверки'),
+      children:[
+        for(final (id,title) in [
+          ('icmp','ICMP · эхо-ответ сервера'),
+          ('tcp','TCP · соединение с портом'),
+          if(s['protocol']!='openvpn') ...[
+            ('head','HTTPS HEAD · через прокси'),
+            ('get','HTTPS GET · через прокси'),
+          ],
+        ]) SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,id),child:Text(title)),
+      ],
+    ));
+    if(mounted && method!=null) await measure((group:g,server:s),method:method);
+  }
+
   Future<void> serverAction(Json g,Json s,String action) async {
     final list=servers(g); final idx=list.indexOf(s);
     final locked=status['active']==s['id'];
     switch (action) {
       case 'ping': await measure((group:g,server:s));
+      case 'pingMethod': await chooseProbe(g,s);
       case 'rename': final name=await prompt('Переименовать сервер','Название',initial:s['name'] as String); if (name!=null && name.isNotEmpty) change(() => s['name']=name);
       case 'replace': if (locked) {notice('Сначала отключите сервер.'); return;} await importDialog(group:g,replace:s);
       case 'up': if (idx>0) change(() => list.insert(idx-1,list.removeAt(idx)));
@@ -492,23 +510,20 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   List<(String,String)> groupActions(Json g) => [('add','Добавить серверы'),if(g['subscription']!=null)...[('refresh','Обновить подписку'),('copy','Копировать URL')],('rename','Переименовать'),('agent','User-Agent группы'),('routing',g['routing']==false?'Включить маршрутизацию':'Выключить маршрутизацию'),('up','Переместить выше'),('down','Переместить ниже'),('clear','Очистить группу'),('delete','Удалить группу')];
   Widget pop(List<(String,String)> commands,ValueChanged<String> action) => PopupMenuButton<String>(padding:EdgeInsets.zero,tooltip:'Действия',onSelected:action,itemBuilder:(_)=>[for(final (id,title) in commands) PopupMenuItem(value:id,child:Text(title))]);
   Widget tag(String text,{required Color hue,Color? background}) => Container(padding:const EdgeInsets.symmetric(horizontal:9,vertical:5),decoration:BoxDecoration(color:background??hue.withValues(alpha:.13),borderRadius:BorderRadius.circular(7)),child:Text(text,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:hue,fontSize:11,fontWeight:FontWeight.w800)));
-  Widget latency(String id,{VoidCallback? onProbe}) => ValueListenableBuilder(valueListenable:metric(id),builder:(context,state,_) {
+  Widget latency(String id,{required ValueChanged<String?> onProbe}) => ValueListenableBuilder(valueListenable:metric(id),builder:(context,state,_) {
     final result=state.result;
     if(state.pending) return const Tooltip(message:'Идёт проверка',child:Padding(padding:EdgeInsets.all(7),child:SizedBox.square(dimension:14,child:CircularProgressIndicator(strokeWidth:2))));
-    if(result==null) return onProbe==null ? Text('—',style:TextStyle(color:secondary)) : IconButton(tooltip:'Проверить пинг',onPressed:onProbe,icon:const Icon(Icons.speed,size:19));
+    if(result==null) return IconButton(tooltip:'Проверить пинг',onPressed:()=>onProbe(null),icon:const Icon(Icons.speed,size:19));
     final ms=result.median;
-    final badge=tag(ms==null?'Нет ответа':'$ms мс',hue:ms==null?colors.error:dark?const Color(0xff8ae2cd):const Color(0xff117358));
-    return Tooltip(message:result.detail,child:onProbe==null?badge:InkWell(onTap:()=>showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
-      title:Text(ms==null?'Нет ответа':'$ms мс · ${result.label}'),content:Text(result.detail),
+    final badge=tag(ms==null?'${result.label} · нет ответа':'${result.label} · $ms мс',hue:ms==null?colors.error:dark?const Color(0xff8ae2cd):const Color(0xff117358));
+    return Tooltip(message:result.detail,child:InkWell(onTap:()=>showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
+      title:Text(ms==null?'${result.label} · нет ответа':'${result.label} · $ms мс'),content:Text(result.detail),
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Закрыть')),
-        TextButton(onPressed:(){Navigator.pop(ctx);onProbe();},child:const Text('Повторить'))],
+        TextButton(onPressed:(){Navigator.pop(ctx);onProbe(result.method);},child:const Text('Повторить'))],
     )),borderRadius:BorderRadius.circular(7),child:badge));
   });
   String profileSubtitle(Json server) {
-    final config=server['config'];
-    final routing=config is Map?config['routing']:null;
-    final balancers=routing is Map?routing['balancers']:null;
-    if(balancers is List && balancers.isNotEmpty) return 'XRAY · БАЛАНСИРОВЩИК';
+    if(hasBalancer(server)) return 'XRAY · БАЛАНСИРОВЩИК';
     return '${server['protocol']}  ·  ${server['network']}  ·  ${server['security']}'.toUpperCase();
   }
   Widget serverRow(Json g,Json s) {
@@ -519,8 +534,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       child:Container(decoration:BoxDecoration(border:Border(bottom:BorderSide(color:colors.outlineVariant.withValues(alpha:.36)),left:BorderSide(color:active?colors.primary:Colors.transparent,width:3))),padding:const EdgeInsets.fromLTRB(13,0,6,0),child:Row(children:[
         Container(width:34,height:34,decoration:BoxDecoration(color:colors.primary.withValues(alpha:.1),borderRadius:BorderRadius.circular(9)),child:Icon(active?Icons.radio_button_checked:Icons.language_rounded,size:17,color:colors.primary)),const SizedBox(width:10),
         Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[Text(s['name'] as String,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w700,fontSize:14)),const SizedBox(height:2),Text(profileSubtitle(s),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:10,color:secondary,letterSpacing:.5))])),
-        const SizedBox(width:5),latency(key,onProbe:()=>unawaited(measure((group:g,server:s)))),
-        pop([('ping','Проверить пинг'),('rename','Переименовать'),('replace','Заменить'),('up','Выше'),('down','Ниже'),if(groups.length>1) ('move','В другую группу'),('delete','Удалить')],(action)=>unawaited(serverAction(g,s,action))),
+        const SizedBox(width:5),latency(key,onProbe:(method)=>unawaited(measure((group:g,server:s),method:method))),
+        pop([('ping','Проверить пинг'),('pingMethod','Выбрать метод проверки…'),('rename','Переименовать'),('replace','Заменить'),('up','Выше'),('down','Ниже'),if(groups.length>1) ('move','В другую группу'),('delete','Удалить')],(action)=>unawaited(serverAction(g,s,action))),
       ])),
     ));
   }
@@ -625,7 +640,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       const ListTile(leading:Icon(Icons.info_outline),title:Text('Прокси для отдельных приложений'),subtitle:Text('В этой сборке недоступны. Системный Proxy не охватывает программы, которые его игнорируют.')),
     ])),const SizedBox(height:19),
     caption('ПИНГ И ПОДПИСКИ'),const SizedBox(height:8),
-    panel(Column(children:[choice('Метод проверки','Авто: HTTPS через выбранный профиль Xray. TCP и ICMP проверяют только доступность сервера.',pingMode,{'auto':'Авто','tcp':'TCP','get':'Proxy GET','head':'Proxy HEAD','icmp':'ICMP'},(s)=>change(()=>pingMode=s)),const Divider(height:1),
+    panel(Column(children:[choice('Метод проверки','Авто: HTTPS HEAD через узел Xray. TCP проверяет порт, ICMP — эхо-ответ от адреса.',pingMode,{'auto':'Авто','tcp':'TCP','get':'HTTPS GET','head':'HTTPS HEAD','icmp':'ICMP'},(s)=>change(()=>pingMode=s)),const Divider(height:1),
       ListTile(title:const Text('Тестовый HTTPS URL'),subtitle:Text(testUrl,maxLines:1,overflow:TextOverflow.ellipsis),trailing:const Icon(Icons.chevron_right),onTap:() async {final s=await prompt('Тестовый URL','https://…',initial:testUrl); if(s!=null && s.isNotEmpty) change(()=>testUrl=s);}),const Divider(height:1),
       ListTile(title:const Text('User-Agent подписок'),subtitle:Text(ua.isEmpty?'OrbitVPN/0.1':ua,maxLines:1,overflow:TextOverflow.ellipsis),trailing:const Icon(Icons.chevron_right),onTap:() async {final s=await prompt('User-Agent подписок','Пусто — значение по умолчанию',initial:ua); if(s!=null) change(()=>ua=s);}),
     ])),

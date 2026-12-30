@@ -51,7 +51,7 @@ func (t *tunnel) probe(ctx context.Context, p probeRequest) (probeResult, error)
 	slots := directPingSlots
 	switch method {
 	case "tcp", "icmp":
-		if !validHost(p.Host) || p.Port < 1 || p.Port > 65535 {
+		if !validHost(p.Host) || (method == "tcp" && (p.Port < 1 || p.Port > 65535)) {
 			return result, errors.New("неверный адрес сервера")
 		}
 	case "get", "head":
@@ -179,19 +179,12 @@ func httpSample(ctx context.Context, c *http.Client, method, target string) (*in
 	return &ms, ""
 }
 func icmpSample(ctx context.Context, host string) (*int64, string) {
-	ms, e := pingICMP(ctx, host)
-	if e != nil {
-		return nil, e.Error()
+	ms, err := pingICMP(ctx, host)
+	if err != nil {
+		return nil, err.Error()
 	}
 	if ms == nil {
 		return nil, "ICMP: нет ответа"
 	}
-	switch n := ms.(type) {
-	case int:
-		v := int64(n)
-		return &v, ""
-	case int64:
-		return &n, ""
-	}
-	return nil, "ICMP: неизвестный ответ"
+	return ms, ""
 }

@@ -1,8 +1,9 @@
 import 'bridge.dart';
 
 class Quality {
-  Quality({required this.samples, required this.elapsed, required this.method, this.reason = ''});
-  factory Quality.read(Json data) => Quality(
+  Quality({required this.samples, required this.elapsed, required this.method, this.reason = '', this.balanced = false});
+  factory Quality.read(Json data, {bool balanced = false}) => Quality(
+    balanced: balanced,
     samples: (data['samples'] as List<dynamic>).cast<int?>(),
     elapsed: data['elapsed'] as int,
     method: data['method'] as String,
@@ -11,14 +12,23 @@ class Quality {
   final List<int?> samples;
   final int elapsed;
   final String method, reason;
+  final bool balanced;
   List<int> get replies => samples.whereType<int>().toList()..sort();
   int get successful => samples.whereType<int>().length;
   int? get median { final a = replies; return a.isEmpty ? null : (a[(a.length - 1) ~/ 2] + a[a.length ~/ 2]) ~/ 2; }
   int get jitter { final a = replies; return a.isEmpty ? 0 : a.last - a.first; }
   double get score => (median ?? 1 << 30) + .7 * jitter + .08 * elapsed / (samples.isEmpty ? 1 : samples.length);
   int compare(Quality other) { final reliability = other.successful.compareTo(successful); return reliability == 0 ? score.compareTo(other.score) : reliability; }
-  String get label => switch (method) { 'get' => 'Proxy GET', 'head' => 'Proxy HEAD', 'icmp' => 'ICMP', _ => 'TCP' };
-  String get detail => '$label · $successful/${samples.length} ответов · ${elapsed} мс на проверку${successful > 1 ? ' · разброс $jitter мс' : ''}${reason.isEmpty ? '' : '\n$reason'}';
+  String get label => switch (method) { 'get' => 'HTTPS GET', 'head' => 'HTTPS HEAD', 'icmp' => 'ICMP', _ => 'TCP' };
+  String get scope => switch (method) {
+    'icmp' => 'Эхо-ответ от адреса сервера, без прокси и без проверки порта.',
+    'tcp' => 'Подключение к TCP-порту сервера, без проверки туннеля.',
+    'get' || 'head' => balanced
+      ? 'HTTPS через первый узел профиля Xray. Балансировщик в этой проверке не участвует.'
+      : 'HTTPS-запрос через прокси выбранного профиля Xray.',
+    _ => '',
+  };
+  String get detail => '$label · $successful/${samples.length} ответов · ${elapsed} мс на проверку${successful > 1 ? ' · разброс $jitter мс' : ''}\n$scope${reason.isEmpty ? '' : '\n$reason'}';
 }
 
 class ScanTicket {
@@ -29,6 +39,12 @@ class ScanTicket {
 
 typedef Candidate = ({Json group, Json server});
 const proxyMethods = {'get', 'head'};
+bool hasBalancer(Json server) {
+  final config = server['config'];
+  final routing = config is Map ? config['routing'] : null;
+  final balancers = routing is Map ? routing['balancers'] : null;
+  return balancers is List && balancers.isNotEmpty;
+}
 String probeMethod(Json server, String preference) {
   final protocol = server['protocol'], network = (server['network'] as String? ?? '').toLowerCase();
   if (protocol == 'openvpn') {

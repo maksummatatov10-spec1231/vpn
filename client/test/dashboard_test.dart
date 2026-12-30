@@ -72,10 +72,10 @@ void main() {
     final fixture=Fixture([group('b','Подписка',[server('b','Нидерланды')])]);
     await tester.pumpWidget(OrbitApp(engine:fixture));await tester.pumpAndSettle();
     await tester.tap(find.descendant(of:find.byKey(const ValueKey('server-b')),matching:find.byTooltip('Проверить пинг')));await tester.pumpAndSettle();
-    expect(find.text('42 мс'),findsOneWidget);
+    expect(find.text('HTTPS HEAD · 42 мс'),findsOneWidget);
     expect(fixture.probes.single['attempts'],3);
     expect(fixture.probes.single['method'],'head');
-    expect(find.textContaining('Proxy HEAD · 42 мс'),findsOneWidget);
+    expect(find.textContaining('Нидерланды · HTTPS HEAD · 42 мс'),findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
   testWidgets('Desktop row uses Xray HEAD even if direct TCP fails',(tester)async{
@@ -85,9 +85,31 @@ void main() {
     await tester.pumpWidget(OrbitApp(engine:fixture));await tester.pumpAndSettle();
     await tester.tap(find.descendant(of:find.byKey(const ValueKey('server-b')),matching:find.byTooltip('Проверить пинг')));await tester.pumpAndSettle();
     expect(fixture.probes.map((p)=>p['method']),['head']);
-    expect(find.text('42 мс'),findsOneWidget);
-    expect(find.textContaining('Proxy HEAD · 42 мс'),findsOneWidget);
+    expect(find.text('HTTPS HEAD · 42 мс'),findsOneWidget);
+    expect(find.textContaining('Нидерланды · HTTPS HEAD · 42 мс'),findsOneWidget);
     await tester.pumpWidget(const SizedBox());
+  });
+  testWidgets('A row can explicitly check ICMP without running a proxy',(tester) async {
+    await tester.binding.setSurfaceSize(const Size(1260,820));
+    addTearDown(()=>tester.binding.setSurfaceSize(null));
+    final fixture=Fixture([group('b','Подписка',[server('b','Нидерланды')])]);
+    await tester.pumpWidget(OrbitApp(engine:fixture));await tester.pumpAndSettle();
+    final row=find.byKey(const ValueKey('server-b'));
+    await tester.tap(find.descendant(of:row,matching:find.byTooltip('Действия')));await tester.pumpAndSettle();
+    await tester.tap(find.text('Выбрать метод проверки…'));await tester.pumpAndSettle();
+    await tester.tap(find.text('ICMP · эхо-ответ сервера'));await tester.pumpAndSettle();
+    expect(fixture.probes.single['method'],'icmp');
+    expect(fixture.probes.single.containsKey('config'),isFalse);
+    expect(find.descendant(of:row,matching:find.text('ICMP · 42 мс')),findsOneWidget);
+    await tester.tap(find.descendant(of:row,matching:find.text('ICMP · 42 мс')));await tester.pumpAndSettle();
+    await tester.tap(find.text('Повторить'));await tester.pumpAndSettle();
+    expect(fixture.probes.map((p)=>p['method']),['icmp','icmp']);
+    await tester.pumpWidget(const SizedBox());
+  });
+  test('Proxy checks explicitly distinguish a balancer from an individual node', () {
+    final result=Quality(samples:[42],elapsed:42,method:'head',balanced:true);
+    expect(result.detail, contains('HTTPS через первый узел'));
+    expect(result.detail, contains('Балансировщик в этой проверке не участвует'));
   });
   for (final (name,size,mobile,theme) in [
     ('orbit-desktop',const Size(1320,820),false,'light'),

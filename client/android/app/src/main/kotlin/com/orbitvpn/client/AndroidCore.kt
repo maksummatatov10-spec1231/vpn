@@ -225,7 +225,7 @@ internal object AndroidCore {
     fun directProbe(request: JSONObject): JSONObject {
         val method=request.optString("method","tcp")
         val host=request.optString("host");val port=request.optInt("port");val attempts=request.optInt("attempts",1).coerceIn(1,3)
-        require(validHost(host)&&port in 1..65535){"Неверный адрес сервера"}
+        require(validHost(host)&&(method!="tcp"||port in 1..65535)){"Неверный адрес сервера"}
         val start=SystemClock.elapsedRealtime();var reason="";val samples=JSONArray()
         for(i in 0 until attempts) {
             val t=SystemClock.elapsedRealtime()

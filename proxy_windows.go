@@ -1,18 +1,14 @@
 package main
 
 import (
-	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"sync"
 	"syscall"
-	"time"
 	"unicode/utf16"
 	"unsafe"
 )
@@ -172,30 +168,6 @@ func checkTun(binary string) error {
 	}
 	return nil
 }
-func pingICMP(ctx context.Context, host string) (any, error) {
-	d, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(d, filepath.Join(os.Getenv("SystemRoot"), "System32", "PING.EXE"), "-n", "1", "-w", "2500", host)
-	prepareChild(cmd)
-	b, e := cmd.Output()
-	if e != nil {
-		return nil, nil
-	}
-	match := regexp.MustCompile(`(?im)[=<]\s*(\d+)\s*ms`).FindSubmatch(b)
-	if len(match) != 2 { // Time units may be localized (for example, Russian Windows).
-		match = regexp.MustCompile(`(?im)[=<]\s*(\d{1,5})[^
-\d]{1,12}(?:TTL=|$)`).FindSubmatch(b)
-	}
-	if len(match) != 2 {
-		return nil, nil
-	}
-	value, e := strconv.Atoi(string(match[1]))
-	if e != nil {
-		return nil, nil
-	}
-	return max(1, value), nil
-}
-
 func isAdmin() bool {
 	r, _, _ := syscall.NewLazyDLL("shell32.dll").NewProc("IsUserAnAdmin").Call()
 	return r != 0
