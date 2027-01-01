@@ -22,8 +22,15 @@ for i in 1 2 3; do
     printf '::error::Missing private profile %s; no Android live check was run.\n' "$i"
     exit 1
   fi
-  builtin printf '%s' "$input" | adb exec-in run-as "$app" sh -c "'umask 077; cat > files/live-profile-$i.json'" >/dev/null 2>&1
+  expected=$(builtin printf '%s' "$input" | sha256sum)
+  builtin printf '%s' "$input" | adb shell -T "run-as $app sh -c 'umask 077; cat > files/live-profile-$i.json'" >/dev/null 2>&1
   unset input
+  actual=$(adb shell -T "run-as $app sha256sum files/live-profile-$i.json" 2>/dev/null || true)
+  if [[ ${actual%% *} != "${expected%% *}" ]]; then
+    printf '::error::Private Android input %s did not transfer unchanged.\n' "$i"
+    exit 1
+  fi
+  unset expected actual
 done
 # Never print unfiltered instrumentation output. Read only the fixed stage
 # markers from the tagged test logger.
@@ -32,7 +39,7 @@ status=0
 timeout 300 adb shell am instrument -w -r -e class com.orbitvpn.client.LiveProfileTest \
   "$app.test/androidx.test.runner.AndroidJUnitRunner" >"$log" 2>&1 || status=$?
 marker='(ok(-[0-9]+ms)?|http-[0-9]+|unexpected-body|dns|tls|timeout|no-response|startup-failed|not-active|active|not-tested)'
-results=$(adb logcat -d -s OrbitLiveCheck:I -v raw | grep -E "^ORBIT_ANDROID_(CONTROL ping=$marker page=$marker|PROFILE [123] (import=failed|ping=$marker tun=$marker tunPing=$marker page=$marker))$" || true)
+results=$(adb logcat -d -s OrbitLiveCheck:I -v raw | grep -E "^ORBIT_ANDROID_(CONTROL ping=$marker page=$marker|PROFILE [123] (import=(missing|size|rejected|invalid)|ping=$marker tun=$marker tunPing=$marker page=$marker))$" || true)
 while IFS= read -r line; do
   [[ -z "$line" ]] || printf '::notice title=Live Android::%s\n' "$line"
 done <<< "$results"

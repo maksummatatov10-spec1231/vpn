@@ -81,13 +81,19 @@ class LiveProfileTest {
         var allPassed=true
         for(index in 1..3) {
             val file=File(context.filesDir,"live-profile-$index.json")
+            var importStage="rejected"
             val imported=try {
-                if(file.length() !in 1L..(128L*1024)) null else AndroidCore.import(context,JSONObject().put("text",file.readText()))
-                    .getJSONArray("profiles").takeIf {it.length()==1}?.getJSONObject(0)?.getJSONObject("config")
-            } catch (_:Exception) {null}
+                when {
+                    !file.isFile -> {importStage="missing";null}
+                    file.length() !in 1L..(128L*1024) -> {importStage="size";null}
+                    else -> AndroidCore.import(context,JSONObject().put("text",file.readText()))
+                        .getJSONArray("profiles").takeIf {it.length()==1}?.getJSONObject(0)?.getJSONObject("config")
+                }
+            } catch (_:org.json.JSONException) {importStage="invalid";null}
+            catch (_:Exception) {null}
             finally {file.delete()}
             if(imported==null) {
-                Log.i("OrbitLiveCheck","ORBIT_ANDROID_PROFILE $index import=failed")
+                Log.i("OrbitLiveCheck","ORBIT_ANDROID_PROFILE $index import=$importStage")
                 allPassed=false
                 continue
             }
