@@ -1,0 +1,42 @@
+name: Private profile connectivity
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/profile-connectivity.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  connectivity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.4'
+          cache: false
+      - name: Prepare the same Xray version as Orbit
+        shell: bash
+        run: |
+          set -euo pipefail
+          core="$RUNNER_TEMP/orbit-diagnostic-core"
+          mkdir -p "$core"
+          curl --fail --silent --show-error --location --max-time 60 \
+            'https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip' -o "$core/xray.zip"
+          echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  $core/xray.zip" | sha256sum -c -
+          unzip -q "$core/xray.zip" -d "$core"
+          go test -c -o "$RUNNER_TEMP/orbit-profile-check" .
+      - name: Check three profiles without printing configuration or endpoints
+        shell: bash
+        env:
+          ORBIT_LIVE_CORE: ${{ runner.temp }}/orbit-diagnostic-core/xray
+          ORBIT_LIVE_PROFILE_1: ${{ secrets.ORBIT_DIAG_AVTO }}
+          ORBIT_LIVE_PROFILE_2: ${{ secrets.ORBIT_DIAG_DE_LTE }}
+          ORBIT_LIVE_PROFILE_3: ${{ secrets.ORBIT_DIAG_NL_LTE }}
+        run: |
+          exec "$RUNNER_TEMP/orbit-profile-check" -test.v -test.timeout=3m -test.run '^TestPrivateProfileConnectivity$'
