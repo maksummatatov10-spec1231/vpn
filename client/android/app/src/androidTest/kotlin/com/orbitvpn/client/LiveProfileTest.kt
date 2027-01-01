@@ -10,6 +10,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import okhttp3.ConnectionPool
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -18,6 +19,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.net.Proxy
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
@@ -28,16 +31,16 @@ class LiveProfileTest {
     private val instrumentation=InstrumentationRegistry.getInstrumentation()
     private val pingUrl="https://www.gstatic.com/generate_204"
     private val backupUrl="https://cp.cloudflare.com/generate_204"
-    private val pageUrl="https://example.com/"
+    private val youtubeHost="www.youtube.com"
 
-    private fun open(url:String, code:Int, checkPage:Boolean=false):String {
+    private fun open(url:String, code:Int, title:String?=null, dns:Dns=Dns.SYSTEM):String {
         val pool=ConnectionPool(0,1,TimeUnit.SECONDS)
-        val client=OkHttpClient.Builder().proxy(Proxy.NO_PROXY).connectionPool(pool)
+        val client=OkHttpClient.Builder().proxy(Proxy.NO_PROXY).dns(dns).connectionPool(pool)
             .followRedirects(false).retryOnConnectionFailure(false).callTimeout(8,TimeUnit.SECONDS).build()
         return try {
             client.newCall(Request.Builder().url(url).build()).execute().use { response ->
                 if(response.code!=code) "http-${response.code}"
-                else if(checkPage && !response.peekBody(4096).string().contains("Example Domain")) "unexpected-body"
+                else if(title!=null && !response.peekBody(64*1024L).string().contains(title)) "unexpected-body"
                 else "ok"
             }
         } catch (_:java.net.UnknownHostException) {"dns"}
@@ -47,11 +50,11 @@ class LiveProfileTest {
         finally { pool.evictAll() }
     }
 
-    private fun probe(config:JSONObject):String {
+    private fun probe(config:JSONObject,url:String=pingUrl,method:String="head"):String {
         val result=CompletableFuture<String>()
         instrumentation.runOnMainSync {
             val request=JSONObject().put("config",config).put("profileRoute",true)
-                .put("method","head").put("url",pingUrl).put("attempts",1)
+                .put("method",method).put("url",url).put("attempts",1)
             OrbitProbeService.request(context,request) {answer,_ ->
                 val sample=runCatching {JSONObject(answer ?: "{}").optJSONArray("samples")?.optLong(0)}.getOrNull()
                 result.complete(if(sample!=null && sample>0) "ok-${sample}ms" else "no-response")
@@ -79,8 +82,17 @@ class LiveProfileTest {
         val shell=instrumentation.uiAutomation
         ParcelFileDescriptor.AutoCloseInputStream(shell.executeShellCommand("am start -W -n com.orbitvpn.client/.MainActivity"))
             .use {it.readBytes()}
+        val youtube=args.getString("orbit_youtube")=="1"
+        val pageUrl=if(youtube) "https://$youtubeHost/" else "https://example.com/"
+        val title=if(youtube) "YouTube" else "Example Domain"
         val controlPing=open(pingUrl,204)
-        val controlPage=open(pageUrl,200,true)
+        val controlPage=open(pageUrl,200,title)
+        // Diagnostic control only: reuse the emulator's verified pre-VPN DNS
+        // result for the same hostname, without changing SNI, certificate checks,
+        // or the VPN route. This is not a fallback in the application.
+        val youtubeIpv4=if(youtube && controlPage=="ok") runCatching {
+            InetAddress.getAllByName(youtubeHost).filterIsInstance<Inet4Address>().take(2)
+        }.getOrDefault(emptyList()) else emptyList()
         Log.i("OrbitLiveCheck","ORBIT_ANDROID_CONTROL ping=$controlPing page=$controlPage")
         val file=File(context.filesDir,"live-profile-$index.json")
         var importStage="rejected"
@@ -100,6 +112,7 @@ class LiveProfileTest {
         }
         val ping=probe(imported)
         Log.i("OrbitLiveCheck","ORBIT_ANDROID_STAGE $index ping=$ping")
+        if(youtube) Log.i("OrbitLiveCheck","ORBIT_ANDROID_YOUTUBE $index routed=${probe(imported,pageUrl,"get")}")
         var page="not-tested"
         var tunnel="startup-failed"
         var tunnelPing="not-tested"
@@ -111,7 +124,14 @@ class LiveProfileTest {
                 tunnel="active"
                 Log.i("OrbitLiveCheck","ORBIT_ANDROID_STAGE $index tun=active")
                 tunnelPing=open(pingUrl,204).let { if(it=="ok") it else open(backupUrl,204) }
-                page=open(pageUrl,200,true)
+                page=open(pageUrl,200,title)
+                if(youtube) {
+                    val ipv4Control=if(youtubeIpv4.isNotEmpty()) open(pageUrl,200,title,object:Dns {
+                        override fun lookup(hostname:String):List<InetAddress> =
+                            if(hostname==youtubeHost) youtubeIpv4 else throw java.net.UnknownHostException()
+                    }) else "not-tested"
+                    Log.i("OrbitLiveCheck","ORBIT_ANDROID_YOUTUBE $index tun_system_dns=$page tun_ipv4_control=$ipv4Control")
+                }
             }
         } catch (_:Exception) { /* Report fixed stages only. */ }
         catch (_:LinkageError) { tunnel="adapter-unavailable" }

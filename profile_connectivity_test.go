@@ -17,6 +17,8 @@ import (
 	"time"
 )
 
+const diagnosticYouTubeURL = "https://www.youtube.com/"
+
 // The CI step publishes only lines emitted through this helper. Keep its
 // arguments limited to our labels, numeric results, and fixed probe states.
 func diagnosticResult(profile int, format string, args ...any) {
@@ -133,6 +135,11 @@ func TestPrivateProfileConnectivity(t *testing.T) {
 				diagnosticResult(j+1, "runner direct target %d: %s", i+1, why)
 			}
 		}
+	}
+	if ms, why := httpSample(t.Context(), client, http.MethodGet, diagnosticYouTubeURL); ms != nil {
+		diagnosticResult(1, "YouTube direct GET: %d ms", *ms)
+	} else {
+		diagnosticResult(1, "YouTube direct GET: %s", why)
 	}
 	// A public-target control through Xray's user-independent direct outbound.
 	control := Profile{Config: obj{"outbounds": []any{obj{"protocol": "freedom"}}}}
@@ -314,8 +321,16 @@ func checkPrivateCore(t *testing.T, id int, binary, label, scheme string, includ
 	if includeGet {
 		methods = append(methods, http.MethodGet)
 	}
+	targets := []string{defaultProbeURL, backupProbeURL, "https://github.com/robots.txt"}
+	if id == 1 {
+		targets = append([]string{diagnosticYouTubeURL}, targets...)
+	}
 	for _, method := range methods {
-		for i, target := range []string{defaultProbeURL, backupProbeURL, "https://github.com/robots.txt"} {
+		for i, target := range targets {
+			name := "target " + strconv.Itoa(i+1)
+			if target == diagnosticYouTubeURL {
+				name = "YouTube"
+			}
 			var dialed, siteTLS atomic.Bool
 			trace := &httptrace.ClientTrace{
 				ConnectDone: func(_, _ string, err error) {
@@ -327,7 +342,7 @@ func checkPrivateCore(t *testing.T, id int, binary, label, scheme string, includ
 			}
 			ms, detail := httpSample(httptrace.WithClientTrace(ctx, trace), client, method, target)
 			if ms != nil {
-				diagnosticResult(id, "%s: %s target %d: %d ms", label, method, i+1, *ms)
+				diagnosticResult(id, "%s: %s %s: %d ms", label, method, name, *ms)
 				passed = true
 			} else {
 				// httpSample also returns only a fixed category or status code.
@@ -339,7 +354,7 @@ func checkPrivateCore(t *testing.T, id int, binary, label, scheme string, includ
 				default:
 					detail += "; no local socket connection"
 				}
-				diagnosticResult(id, "%s: %s target %d: %s", label, method, i+1, detail)
+				diagnosticResult(id, "%s: %s %s: %s", label, method, name, detail)
 			}
 		}
 	}

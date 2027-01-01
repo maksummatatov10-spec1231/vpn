@@ -16,6 +16,10 @@ on:
         description: Verify the three configured private profiles on the Android emulator
         type: boolean
         default: false
+      youtube_autoselect:
+        description: Focus the live check on YouTube with the AutoSelect profile only
+        type: boolean
+        default: false
       comparison_core:
         description: Use the official libXray build matching Happ 4.8.0 in live tests only
         type: boolean
@@ -124,10 +128,11 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         env:
           ORBIT_ANDROID_LIVE: ${{ inputs.live_profiles && '1' || '' }}
+          ORBIT_YOUTUBE_AUTOSELECT: ${{ inputs.live_profiles && inputs.youtube_autoselect && '1' || '0' }}
           ORBIT_SOCKS_TUN: ${{ inputs.live_profiles && inputs.comparison_tun && '1' || '0' }}
           ORBIT_ANDROID_PROFILE_1: ${{ inputs.live_profiles && secrets.ORBIT_DIAG_AVTO || '' }}
-          ORBIT_ANDROID_PROFILE_2: ${{ inputs.live_profiles && secrets.ORBIT_DIAG_DE_LTE || '' }}
-          ORBIT_ANDROID_PROFILE_3: ${{ inputs.live_profiles && secrets.ORBIT_DIAG_NL_LTE || '' }}
+          ORBIT_ANDROID_PROFILE_2: ${{ inputs.live_profiles && !inputs.youtube_autoselect && secrets.ORBIT_DIAG_DE_LTE || '' }}
+          ORBIT_ANDROID_PROFILE_3: ${{ inputs.live_profiles && !inputs.youtube_autoselect && secrets.ORBIT_DIAG_NL_LTE || '' }}
         with:
           api-level: 34
           arch: x86_64
