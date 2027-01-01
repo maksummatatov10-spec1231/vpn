@@ -13,6 +13,12 @@ import (
 	"time"
 )
 
+// The CI step publishes only lines emitted through this helper. Keep its
+// arguments limited to our labels, numeric results, and fixed probe states.
+func diagnosticResult(profile int, format string, args ...any) {
+	fmt.Printf("ORBIT_DIAG_RESULT profile %d: %s\n", profile, fmt.Sprintf(format, args...))
+}
+
 // Opt-in diagnostic for GitHub Actions. Never print raw errors from the core,
 // dialer or parser, and never persist a profile to disk.
 func TestPrivateProfileConnectivity(t *testing.T) {
@@ -29,18 +35,16 @@ func TestPrivateProfileConnectivity(t *testing.T) {
 		}
 	}
 	for i, raw := range configs {
-		if raw == "" {
-			t.Errorf("profile %d: secret missing; no network check performed", i+1)
-		}
-	}
-	if t.Failed() {
-		return
-	}
-	for i, raw := range configs {
-		t.Run(strconv.Itoa(i+1), func(t *testing.T) {
+		id := i + 1
+		t.Run(strconv.Itoa(id), func(t *testing.T) {
+			if raw == "" {
+				diagnosticResult(id, "secret missing; no network check performed")
+				t.FailNow()
+			}
 			result, err := parseImport(raw)
 			if err != nil || len(result.Profiles) != 1 {
-				t.Fatal("expected exactly one supported Xray profile")
+				diagnosticResult(id, "expected exactly one supported Xray profile")
+				t.FailNow()
 			}
 			p := result.Profiles[0]
 			var count int
@@ -60,21 +64,22 @@ func TestPrivateProfileConnectivity(t *testing.T) {
 				addr := net.JoinHostPort(strings.Trim(str(s["address"]), "[]"), strconv.Itoa(portNumber(s["port"])))
 				ms, detail := dialSample(t.Context(), addr)
 				if ms != nil {
-					t.Logf("node %d TCP: %d ms", count, *ms)
+					diagnosticResult(id, "node %d TCP: %d ms", count, *ms)
 				} else {
 					// dialSample returns fixed text, not the original error.
-					t.Logf("node %d TCP: %s", count, detail)
+					diagnosticResult(id, "node %d TCP: %s", count, detail)
 				}
 			}
-			if !checkPrivateHTTPS(t, binary, p, true) {
-				t.Error("no HTTPS response with profile routing enabled")
+			if !checkPrivateHTTPS(t, id, binary, p, true) {
+				diagnosticResult(id, "no HTTPS response with profile routing enabled")
+				t.Fail()
 			}
-			checkPrivateHTTPS(t, binary, p, false)
+			checkPrivateHTTPS(t, id, binary, p, false)
 		})
 	}
 }
 
-func checkPrivateHTTPS(t *testing.T, binary string, profile Profile, routing bool) bool {
+func checkPrivateHTTPS(t *testing.T, id int, binary string, profile Profile, routing bool) bool {
 	t.Helper()
 	label := "first node only (Orbit ping)"
 	if routing {
@@ -84,7 +89,7 @@ func checkPrivateHTTPS(t *testing.T, binary string, profile Profile, routing boo
 	defer cancel()
 	cmd, done, port, err := launchCore(ctx, binary, profile, routing, "proxy")
 	if err != nil {
-		t.Logf("%s: Xray startup failed", label)
+		diagnosticResult(id, "%s: Xray startup failed", label)
 		return false
 	}
 	defer stopCore(cmd, done, "proxy")
@@ -97,11 +102,11 @@ func checkPrivateHTTPS(t *testing.T, binary string, profile Profile, routing boo
 		for i, target := range []string{defaultProbeURL, backupProbeURL} {
 			ms, detail := httpSample(ctx, client, method, target)
 			if ms != nil {
-				t.Logf("%s: %s target %d: %d ms", label, method, i+1, *ms)
+				diagnosticResult(id, "%s: %s target %d: %d ms", label, method, i+1, *ms)
 				passed = true
 			} else {
 				// httpSample also returns only a fixed category or status code.
-				t.Logf("%s: %s target %d: %s", label, method, i+1, detail)
+				diagnosticResult(id, "%s: %s target %d: %s", label, method, i+1, detail)
 			}
 		}
 	}

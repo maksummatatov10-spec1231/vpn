@@ -39,4 +39,16 @@ jobs:
           ORBIT_LIVE_PROFILE_2: ${{ secrets.ORBIT_DIAG_DE_LTE }}
           ORBIT_LIVE_PROFILE_3: ${{ secrets.ORBIT_DIAG_NL_LTE }}
         run: |
-          exec "$RUNNER_TEMP/orbit-profile-check" -test.v -test.timeout=3m -test.run '^TestPrivateProfileConnectivity$'
+          set -euo pipefail
+          result=0
+          output=$(mktemp "$RUNNER_TEMP/profile-diagnostic.XXXXXX")
+          trap 'rm -f "$output"' EXIT
+          "$RUNNER_TEMP/orbit-profile-check" -test.v -test.timeout=3m -test.run '^TestPrivateProfileConnectivity$' >"$output" 2>&1 || result=$?
+          sed -n 's/^ORBIT_DIAG_RESULT //p' "$output" | while IFS= read -r line; do
+            printf '%s\n' "$line"
+            printf '::notice title=Profile connectivity::%s\n' "${line//%/%25}"
+          done
+          if ! grep -q '^ORBIT_DIAG_RESULT ' "$output"; then
+            echo '::error::Diagnostic produced no safe result lines.'
+          fi
+          exit "$result"
