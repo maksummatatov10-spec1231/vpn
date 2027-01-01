@@ -1,6 +1,8 @@
 package com.orbitvpn.client
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.SystemClock
 import android.util.AtomicFile
 import android.util.Base64
@@ -17,6 +19,7 @@ import java.io.File
 import java.io.IOException
 import java.lang.reflect.Proxy
 import java.net.InetAddress
+import java.net.Inet6Address
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -42,6 +45,9 @@ internal object AndroidCore {
     @Volatile private var booted = false
     @Volatile private var protector: ((Int) -> Boolean)? = null
     @Volatile private var controller: Any? = null
+    private const val SNIFF_DESTINATION="orbitDestinationSniffProtocols"
+    private val sniffProtocols=listOf("http","tls","quic")
+    private val captureProtocols=setOf("http","socks","mixed","tun")
     private val outboundProtocols = setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "socks", "http")
     private val auxiliaryProtocols = setOf("freedom", "blackhole", "dns", "loopback")
     private val prohibited = setOf("certificatefile", "keyfile", "masterkeylog", "echserverkeys", "echsockopt", "echkeyset", "echforcequery", "masquerade", "customfile", "filename", "redirect", "sendthrough", "downloadsettings", "interface", "tproxy", "acceptproxyprotocol", "verifyclientcertificate", "dialerproxy", "unix", "securitykeyfile", "file")
@@ -100,6 +106,15 @@ internal object AndroidCore {
         for(key in listOf("outbounds","routing","dns","observatory","burstObservatory")) {
             if(!candidate.isNull(key)) config.put(key,candidate.opt(key))
         }
+        val destinationProtocols=linkedSetOf<String>()
+        fun addProtocols(protocols:JSONArray?) {
+            if(protocols==null) return
+            for(i in 0 until protocols.length()) {
+                val protocol=protocols.opt(i) as? String ?: continue
+                if(protocol in sniffProtocols) destinationProtocols.add(protocol)
+            }
+        }
+        addProtocols(candidate.optJSONArray(SNIFF_DESTINATION))
         val tags=linkedSetOf<String>()
         fun addTag(tag:String) {
             if(tags.size<128 && tag.isNotEmpty() && tag.length<=128 && tag.none { it=='\r'||it=='\n'||it=='\u0000' }) tags.add(tag)
@@ -110,10 +125,15 @@ internal object AndroidCore {
         candidate.optJSONArray("inbounds")?.let { inbounds ->
             for (i in 0 until inbounds.length()) {
                 val inbound=inbounds.optJSONObject(i) ?: continue
-                if(inbound.optString("protocol") in setOf("http","socks","mixed","tun")) addTag(inbound.optString("tag"))
+                if(inbound.optString("protocol") in captureProtocols) {
+                    addTag(inbound.optString("tag"))
+                    val sniff=inbound.optJSONObject("sniffing")
+                    if(sniff!=null && sniff.opt("enabled")==true && sniff.opt("routeOnly")==false) addProtocols(sniff.optJSONArray("destOverride"))
+                }
             }
         }
         if(tags.isNotEmpty()) config.put("orbitInboundTags",JSONArray(tags.toList()))
+        if(destinationProtocols.isNotEmpty()) config.put(SNIFF_DESTINATION,JSONArray(destinationProtocols.toList()))
         if(!safe(config))return null
         val outs=config.optJSONArray("outbounds")?:return null
         if(outs.length() !in 1..128 || !safeLoopback(config,outs,tags))return null
@@ -222,17 +242,21 @@ internal object AndroidCore {
         return JSONObject().put("profiles",profiles).put("skipped",skipped)
     }
 
+    private fun trustedSniffing(destinationProtocols:JSONArray?)=JSONObject().put("enabled",true)
+        .put("routeOnly",destinationProtocols==null).put("destOverride",destinationProtocols ?: JSONArray(sniffProtocols))
+
     fun prepareConfig(config: JSONObject, routing: Boolean, fd: Int, assetDir: String): JSONObject {
         val p=extract(JSONObject(config.toString()))?:error("Некорректный профиль Xray")
         val clean=p.getJSONObject("config")
         val inboundTags=clean.remove("orbitInboundTags") as? JSONArray
+        val destinationProtocols=clean.remove(SNIFF_DESTINATION) as? JSONArray
         if(routing && inboundTags!=null) rebindImportedRules(clean,inboundTags,"tun")
         if(!routing) {
             listOf("routing","dns","observatory","burstObservatory").forEach(clean::remove)
             clean.put("outbounds",JSONArray().put(clean.getJSONArray("outbounds").getJSONObject(0)))
         }
         val tun=JSONObject().put("tag","tun").put("protocol","tun").put("settings",JSONObject().put("name","orbit0").put("mtu",1500))
-            .put("sniffing",JSONObject().put("enabled",true).put("routeOnly",true).put("destOverride",JSONArray(listOf("http","tls","quic"))))
+            .put("sniffing",trustedSniffing(destinationProtocols))
         return clean.put("inbounds",JSONArray().put(tun)).put("log",JSONObject().put("loglevel","none"))
             .put("env",JSONObject().put("xray.tun.fd",fd.toString()).put("xray.location.asset",assetDir))
     }
@@ -251,13 +275,29 @@ internal object AndroidCore {
             if(refs.any {it in aliases}) rule.put("inboundTag", JSONArray((refs.filterNot {it in aliases}+captureTag).distinct()))
         }
     }
-    fun start(context: Context, config: JSONObject, protect: (Int)->Boolean) = synchronized(operations) {
+    // Snapshot before establishing the tunnel. DNS published by the VPN
+    // itself is not usable to bootstrap its outbound server connection.
+    fun bootstrapDns(context:Context):String? {
+        val connectivity=context.getSystemService(ConnectivityManager::class.java) ?: return null
+        val network=connectivity.activeNetwork ?: return null
+        if(connectivity.getNetworkCapabilities(network)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)!=true) return null
+        val link=connectivity.getLinkProperties(network) ?: return null
+        // Do not replace Android's Private DNS with plaintext UDP.
+        if(android.os.Build.VERSION.SDK_INT>=28 && link.isPrivateDnsActive) return null
+        val dns=link.dnsServers.firstOrNull { !it.isAnyLocalAddress && !it.isLoopbackAddress && !it.isLinkLocalAddress && !it.isMulticastAddress } ?: return null
+        val address=dns.hostAddress ?: return null
+        return if(dns is Inet6Address) "[$address]:53" else "$address:53"
+    }
+
+    fun start(context: Context, config: JSONObject, bootstrapDns: String?, protect: (Int)->Boolean) = synchronized(operations) {
         bootstrap(context)
         protector=protect
-        val callback=controller ?: error("Не удалось подготовить защиту сокетов")
-        val dns=library.methods.single {it.name=="setDNS" && it.parameterCount==2}
         try {
-            dns.invoke(null,callback,"1.1.1.1:53")
+            if(bootstrapDns!=null) {
+                val callback=controller ?: error("Не удалось подготовить защиту сокетов")
+                val dns=library.methods.single {it.name=="setDNS" && it.parameterCount==2}
+                dns.invoke(null,callback,bootstrapDns)
+            }
             val result=invoke("runXray",JSONObject().put("xrayJson",config.toString()))
             require(result.optBoolean("success")){"Xray отклонил конфигурацию TUN: проверьте сервер, DNS и правила"}
         } catch (t:Throwable) { stop();throw t }
@@ -312,6 +352,7 @@ internal object AndroidCore {
         val routed=request.optBoolean("profileRoute")
         val clean=validated.getJSONObject("config")
         val tags=clean.remove("orbitInboundTags") as? JSONArray
+        val destinationProtocols=clean.remove(SNIFF_DESTINATION) as? JSONArray
         val outbound=clean.getJSONArray("outbounds").getJSONObject(0)
         val loopback=InetAddress.getByName("127.0.0.1")
         val port=ServerSocket(0,1,loopback).use {it.localPort}
@@ -323,7 +364,7 @@ internal object AndroidCore {
             clean.put("env",JSONObject().put("xray.location.asset",assets(context).absolutePath))
         } else JSONObject().put("outbounds",JSONArray().put(outbound))
         val inbound=JSONObject().put("listen","127.0.0.1").put("port",port).put("tag","http").put("protocol","http").put("settings",inSettings)
-        if(routed) inbound.put("sniffing",JSONObject().put("enabled",true).put("routeOnly",true).put("destOverride",JSONArray(listOf("http","tls","quic"))))
+        if(routed) inbound.put("sniffing",trustedSniffing(destinationProtocols))
         config.put("log",JSONObject().put("loglevel","none")).put("inbounds",JSONArray().put(inbound))
         val pool=ConnectionPool(0,1,TimeUnit.SECONDS)
         val client=base.newBuilder().proxy(java.net.Proxy(java.net.Proxy.Type.HTTP,InetSocketAddress(loopback,port)))

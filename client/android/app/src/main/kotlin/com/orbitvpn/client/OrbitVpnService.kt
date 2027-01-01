@@ -61,6 +61,7 @@ class OrbitVpnService : VpnService() {
                         if(device!=null)error("Сначала отключите текущее соединение")
                         val id=request.config.optString("id");require(id.isNotEmpty()){"Выберите сервер"}
                         val assets=AndroidCore.assets(this)
+                        val bootstrapDns=AndroidCore.bootstrapDns(this)
                         val tunnel=Builder().setSession("Orbit VPN").setMtu(1500)
                             .addAddress("172.31.249.1",30).addAddress("fd7b:2a64:19e3::1",126)
                             .addRoute("0.0.0.0",0).addRoute("::",0)
@@ -69,7 +70,7 @@ class OrbitVpnService : VpnService() {
                             .setBlocking(false).establish()?:error("Android не разрешил создать VPN")
                         device=tunnel
                         val config=AndroidCore.prepareConfig(request.config.getJSONObject("config"),request.config.optBoolean("routing",true),tunnel.fd,assets.absolutePath)
-                        AndroidCore.start(this,config,::protect)
+                        AndroidCore.start(this,config,bootstrapDns,::protect)
                         snapshot=State(id,System.currentTimeMillis(),label=request.config.optString("name").filterNot(Char::isISOControl).trim().take(36))
                         getSystemService(NotificationManager::class.java).notify(42,notification(true))
                         request.promise.complete(JSONObject().put("status",snapshot.json()))

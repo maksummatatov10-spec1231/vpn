@@ -1,6 +1,8 @@
 package com.orbitvpn.client
 
 import android.content.Context
+import android.net.VpnService
+import android.os.ParcelFileDescriptor
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -117,6 +119,64 @@ class ProbeTest {
         val cycle=fixture.replace("\"fallbackTag\":\"backup-node\"","\"fallbackTag\":\"fallback-dispatch\"")
         assertTrue(cycle!=fixture)
         assertTrue(runCatching {importText(cycle)}.isFailure)
+    }
+
+    @Test fun androidVpnTunForwardsAnAppRequestWithImportedDestinationSniffing() {
+        val shell=InstrumentationRegistry.getInstrumentation().uiAutomation
+        fun command(cmd:String)=ParcelFileDescriptor.AutoCloseInputStream(shell.executeShellCommand(cmd))
+            .bufferedReader().use {it.readText()}
+        command("am start -W -n com.orbitvpn.client/.MainActivity")
+        assertNull("Test emulator must approve Orbit VPN before instrumentation",VpnService.prepare(context))
+        ServerSocket(0,5,loopback).use { relay ->
+            relay.soTimeout=9000
+            val executor=Executors.newSingleThreadExecutor()
+            val host="orbit-tun.example.test"
+            val received=executor.submit<String> {
+                relay.accept().use { socket ->
+                    socket.soTimeout=5000
+                    val input=DataInputStream(socket.getInputStream())
+                    val out=socket.getOutputStream()
+                    check(input.readUnsignedByte()==5)
+                    input.readFully(ByteArray(input.readUnsignedByte()))
+                    out.write(byteArrayOf(5,0));out.flush()
+                    check(input.readUnsignedByte()==5 && input.readUnsignedByte()==1 && input.readUnsignedByte()==0)
+                    check(input.readUnsignedByte()==3) {"VPN forwarded the original IP instead of the sniffed hostname"}
+                    val observed=ByteArray(input.readUnsignedByte()).also {input.readFully(it)}.decodeToString()
+                    check(observed==host && input.readUnsignedShort()==80)
+                    out.write(byteArrayOf(5,0,0,1,127,0,0,1,0,0));out.flush()
+                    val request=input.bufferedReader()
+                    check(request.readLine()=="GET /probe HTTP/1.1")
+                    while(!request.readLine().isNullOrEmpty()) { /* finish request headers */ }
+                    val proof="orbit-tun-ok"
+                    out.write("HTTP/1.1 200 OK\r\nContent-Length: ${proof.length}\r\nConnection: close\r\n\r\n$proof".toByteArray())
+                    out.flush()
+                    observed
+                }
+            }
+            try {
+                val raw="""{
+                  "inbounds":[{"protocol":"socks","tag":"old","port":9999,"sniffing":{"enabled":true,"routeOnly":false,"destOverride":["http"]}}],
+                  "outbounds":[{"protocol":"socks","tag":"relay","settings":{"address":"127.0.0.1","port":${relay.localPort}}}]
+                }"""
+                val stored=AndroidCore.import(context,JSONObject().put("text",raw)).getJSONArray("profiles")
+                    .getJSONObject(0).getJSONObject("config")
+                val config=JSONObject(stored.toString())
+                assertFalse(config.has("inbounds"))
+                val runtime=AndroidCore.prepareConfig(config,true,7,"unused")
+                assertFalse(runtime.getJSONArray("inbounds").getJSONObject(0).getJSONObject("sniffing").getBoolean("routeOnly"))
+                assertFalse(runtime.has("orbitDestinationSniffProtocols"))
+                assertEquals("http",runtime.getJSONArray("inbounds").getJSONObject(0).getJSONObject("sniffing").getJSONArray("destOverride").getString(0))
+                OrbitVpnService.connect(context,JSONObject().put("id","test-tun").put("config",config)).get(15,TimeUnit.SECONDS)
+                // shell has a different UID than Orbit (Orbit itself is excluded
+                // from its VPN). TEST-NET is not a real remote service.
+                val result=command("printf 'GET /probe HTTP/1.1\\r\\nHost: $host\\r\\nConnection: close\\r\\n\\r\\n' | timeout 8 toybox nc -w 4 198.51.100.80 80")
+                assertEquals(host, received.get(10,TimeUnit.SECONDS))
+                assertTrue("Expected the local SOCKS relay response through Android TUN",result.contains("orbit-tun-ok"))
+            } finally {
+                runCatching { OrbitVpnService.disconnect(context).get(10,TimeUnit.SECONDS) }
+                relay.close();executor.shutdownNow()
+            }
+        }
     }
 
     @Test fun privateProcessReturnsValidationErrorOverBinder() {

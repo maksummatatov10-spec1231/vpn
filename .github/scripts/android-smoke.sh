@@ -65,13 +65,14 @@ adb install -r -d client/build/app/outputs/apk/debug/app-debug.apk
 probe_test=$(find client/build/app/outputs/apk -type f -name '*androidTest.apk' -print -quit)
 [[ -n "$probe_test" ]]
 adb install -r "$probe_test"
+adb shell cmd appops set com.orbitvpn.client ACTIVATE_VPN allow
 adb shell am instrument -w -r -e class com.orbitvpn.client.ProbeTest \
   com.orbitvpn.client.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/orbit-probe-device.log"
 python3 - <<'PYTEST'
 from pathlib import Path
 from os import environ
 text=Path(environ['RUNNER_TEMP'],'orbit-probe-device.log').read_text()
-if 'OK (4 tests)' not in text:
+if 'OK (5 tests)' not in text:
     print('::error::'+text[-3800:].replace('%','%25').replace('\n','%0A'))
     raise SystemExit(1)
 PYTEST
