@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.pm.ApplicationInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -21,7 +22,7 @@ class OrbitVpnService : VpnService() {
         fun json()=JSONObject().put("installed",true).put("active",active).put("mode",if(active.isEmpty())"" else "tun")
             .put("systemProxy",false).put("since",since).put("message",message)
     }
-    private data class Start(val config:JSONObject,val promise:CompletableFuture<JSONObject>)
+    private data class Start(val config:JSONObject,val promise:CompletableFuture<JSONObject>,val captureTestApp:Boolean)
     companion object {
         private const val START="com.orbitvpn.client.START_VPN"
         private const val STOP="com.orbitvpn.client.STOP_VPN"
@@ -30,9 +31,18 @@ class OrbitVpnService : VpnService() {
         private val pending=AtomicReference<Start?>()
         private val stopping=AtomicReference<CompletableFuture<JSONObject>?>()
         val changing: Boolean get() = pending.get() != null || stopping.get() != null
-        fun connect(c:Context,cfg:JSONObject):CompletableFuture<JSONObject> {
+        fun connect(c:Context,cfg:JSONObject):CompletableFuture<JSONObject> = connectInternal(c,cfg,false)
+
+        // Not exposed through Intents or the Flutter bridge. On an emulator the
+        // instrumentation socket uses our UID; include it only in a debug build.
+        internal fun connectForTunTest(c:Context,cfg:JSONObject):CompletableFuture<JSONObject> {
+            require((c.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE)!=0)
+            return connectInternal(c,cfg,true)
+        }
+
+        private fun connectInternal(c:Context,cfg:JSONObject,captureTestApp:Boolean):CompletableFuture<JSONObject> {
             val promise=CompletableFuture<JSONObject>()
-            val req=Start(cfg,promise)
+            val req=Start(cfg,promise,captureTestApp)
             if(prepare(c)!=null || snapshot.active.isNotEmpty() || !pending.compareAndSet(null,req)) {
                 promise.completeExceptionally(IllegalStateException("Нет разрешения VPN или подключение уже идёт"));return promise
             }
@@ -66,7 +76,7 @@ class OrbitVpnService : VpnService() {
                             .addAddress("172.31.249.1",30).addAddress("fd7b:2a64:19e3::1",126)
                             .addRoute("0.0.0.0",0).addRoute("::",0)
                             .addDnsServer("1.1.1.1").addDnsServer("2606:4700:4700::1111")
-                            .addDisallowedApplication(packageName)
+                            .apply { if(!request.captureTestApp) addDisallowedApplication(packageName) }
                             .setBlocking(false).establish()?:error("Android не разрешил создать VPN")
                         device=tunnel
                         val config=AndroidCore.prepareConfig(request.config.getJSONObject("config"),request.config.optBoolean("routing",true),tunnel.fd,assets.absolutePath)

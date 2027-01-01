@@ -18,6 +18,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.DataInputStream
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.CountDownLatch
@@ -171,10 +172,31 @@ class ProbeTest {
                 assertFalse(runtime.getJSONArray("inbounds").getJSONObject(0).getJSONObject("sniffing").getBoolean("routeOnly"))
                 assertFalse(runtime.has("orbitDestinationSniffProtocols"))
                 assertEquals("http",runtime.getJSONArray("inbounds").getJSONObject(0).getJSONObject("sniffing").getJSONArray("destOverride").getString(0))
-                OrbitVpnService.connect(context,JSONObject().put("id","test-tun").put("config",config)).get(15,TimeUnit.SECONDS)
-                // shell has a different UID than Orbit (Orbit itself is excluded
-                // from its VPN). TEST-NET is not a real remote service.
-                val result=command("printf 'GET /probe HTTP/1.1\\r\\nHost: $host\\r\\nConnection: close\\r\\n\\r\\n' | timeout 8 toybox nc -w 4 198.51.100.80 80")
+                OrbitVpnService.connectForTunTest(context,JSONObject().put("id","test-tun").put("config",config)).get(15,TimeUnit.SECONDS)
+                // The debug seam includes the instrumentation UID in the VPN.
+                // TEST-NET avoids touching any remote endpoint.
+                val result=Socket().use { probe ->
+                    probe.soTimeout=6000
+                    probe.connect(InetSocketAddress("198.51.100.80",80),5000)
+                    probe.getOutputStream().apply {
+                        write("GET /probe HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n\r\n".toByteArray())
+                        flush()
+                    }
+                    // Xray may keep the TUN flow open after the reply. Don't
+                    // make the assertion depend on an EOF from its TCP stack.
+                    val r=probe.getInputStream().bufferedReader()
+                    check(r.readLine()=="HTTP/1.1 200 OK")
+                    while(!r.readLine().isNullOrEmpty()) { /* finish response headers */ }
+                    CharArray(12).let { body ->
+                        var offset=0
+                        while(offset<body.size) {
+                            val count=r.read(body,offset,body.size-offset)
+                            check(count>0)
+                            offset+=count
+                        }
+                        body.concatToString()
+                    }
+                }
                 assertEquals(host, received.get(10,TimeUnit.SECONDS))
                 assertTrue("Expected the local SOCKS relay response through Android TUN",result.contains("orbit-tun-ok"))
             } finally {
