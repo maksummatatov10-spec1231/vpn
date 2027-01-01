@@ -156,7 +156,12 @@ class ProbeTest {
             try {
                 val raw="""{
                   "inbounds":[{"protocol":"socks","tag":"old","port":9999,"sniffing":{"enabled":true,"routeOnly":false,"destOverride":["http"]}}],
-                  "outbounds":[{"protocol":"socks","tag":"relay","settings":{"address":"127.0.0.1","port":${relay.localPort}}}]
+                  "outbounds":[{"protocol":"socks","tag":"relay","settings":{"address":"127.0.0.1","port":${relay.localPort}}}, {"protocol":"blackhole","tag":"deny"}],
+                  "routing":{"rules":[
+                    {"domain":["full:$host"],"outboundTag":"relay","type":"field"},
+                    {"ip":["198.51.100.80/32"],"outboundTag":"relay","type":"field"},
+                    {"network":"tcp,udp","outboundTag":"deny","type":"field"}
+                  ]}
                 }"""
                 val stored=AndroidCore.import(context,JSONObject().put("text",raw)).getJSONArray("profiles")
                     .getJSONObject(0).getJSONObject("config")
