@@ -110,6 +110,7 @@ jobs:
             exit 1
           fi
       - name: Stage the release APK
+        id: stage_apk
         if: ${{ !cancelled() && !inputs.live_profiles }}
         shell: bash
         run: |
@@ -117,12 +118,6 @@ jobs:
             if [[ -f "$candidate" ]]; then cp "$candidate" OrbitVPN-Android.apk; exit 0; fi
           done
           exit 1
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && hashFiles('OrbitVPN-Android.apk') != '' }}
-        with:
-          name: OrbitVPN-Android
-          path: OrbitVPN-Android.apk
-          if-no-files-found: error
       - name: Enable emulator hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-orbit-kvm.rules
@@ -146,7 +141,13 @@ jobs:
           disable-animations: true
           script: bash .github/scripts/android-checks.sh
       - uses: actions/upload-artifact@v4
-        if: ${{ always() }}
+        if: ${{ !cancelled() && steps.stage_apk.outcome == 'success' }}
+        with:
+          name: OrbitVPN-Android
+          path: OrbitVPN-Android.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && !inputs.live_profiles }}
         with:
           name: OrbitVPN-Android-Screenshots
           path: client/build/emulator/*.png
