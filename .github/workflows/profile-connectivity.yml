@@ -69,5 +69,15 @@ jobs:
             escaped=${lines//%/%25}
             escaped=${escaped//$'\n'/%0A}
             printf '::notice title=Profile %s::Profile %s%%0A%s\n' "$profile" "$profile" "$escaped"
+            if [[ "$profile" == 1 ]]; then
+              # Give the exact reported website its own small annotation;
+              # the full profile report may be truncated by GitHub.
+              youtube=$(grep -F 'YouTube' <<< "$lines" || true)
+              if [[ -n "$youtube" ]]; then
+                youtube=${youtube//%/%25}
+                youtube=${youtube//$'\n'/%0A}
+                printf '::notice title=AutoSelect YouTube control::%s\n' "$youtube"
+              fi
+            fi
           done
           exit "$result"
