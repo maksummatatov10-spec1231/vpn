@@ -83,7 +83,9 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(1260,820));
     addTearDown(()=>tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(OrbitApp(engine:fixture));await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('connection-toggle')));await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('connection-toggle')));
+    // The connection spinner stays active while the modal is awaiting input.
+    await tester.pump();await tester.pump(const Duration(milliseconds:300));
     expect(fixture.active,isEmpty);
     expect(find.text('Автовыбор не получил стабильных ответов'),findsOneWidget);
     await tester.tap(find.text('Подтвердить'));await tester.pumpAndSettle();
