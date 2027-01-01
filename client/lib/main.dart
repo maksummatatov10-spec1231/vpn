@@ -307,10 +307,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     if (!mounted || n.value.pending || ticket?.cancelled==true) return null;
     n.value=(result:n.value.result,pending:true);
     final selectedMethod=method??manualProbeMethod(s,pingMode);
+    final profileRoute=proxyMethods.contains(selectedMethod) && checksProfileRoute(candidate);
     final started=Stopwatch()..start();
     Future<Quality> check(String checking) async {
       final body=<String,dynamic>{'host':s['host'],'port':s['port'],'method':checking,'url':testUrl,'attempts':attempts,
-        if(proxyMethods.contains(checking)) 'config':s['config']};
+        if(proxyMethods.contains(checking)) ...{'config':s['config'],'profileRoute':profileRoute}};
       final e=engine!;
       final raw=(e is Bridge ? await e.request('ping',body,cancel:ticket?.signal) : await e.call('ping',body)) as Json;
       return Quality.read(raw,balanced:hasBalancer(s));
@@ -324,7 +325,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     } catch(e) {
       if (mounted && ticket?.cancelled!=true) {
         final reason=clean(e);
-        n.value=(result:Quality(samples:List<int?>.filled(attempts,null),elapsed:started.elapsedMilliseconds,method:selectedMethod,reason:reason,balanced:hasBalancer(s)),pending:false);
+        n.value=(result:Quality(samples:List<int?>.filled(attempts,null),elapsed:started.elapsedMilliseconds,method:selectedMethod,reason:reason,balanced:hasBalancer(s),profileRoute:profileRoute),pending:false);
         if(!quiet) notice(reason);
       }
       return null;
@@ -376,19 +377,29 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         if(list.isEmpty) throw StateError('Нет профилей для выбранного режима.');
         if(status['installed']!=true && list.every((c)=>c.server['protocol']!='openvpn') && !await ensureCore()) return;
         ticket=ScanTicket();scanTicket=ticket;
-        final ranked=await runScan([for(final c in list) (candidate:c,method:probeMethod(c.server,'auto'))],ticket,'Автовыбор · все группы');
+        final ranked=await runScan([
+          for(final c in list) (candidate:c,method:checksProfileRoute(c)?'head':probeMethod(c.server,'auto')),
+        ],ticket,'Автовыбор · все группы');
         if (ticket.cancelled || !mounted) return;
-        if (ranked.isEmpty) throw StateError('Ни один совместимый сервер не ответил.');
         final openvpn=ranked.where((r)=>r.candidate.server['protocol']=='openvpn' && r.value.successful>=2).firstOrNull;
-        final winners=ranked.where((r)=>r.candidate.server['protocol']!='openvpn' && r.value.successful>=2).take(8).toList();
+        final balanced=ranked.where((r)=>checksProfileRoute(r.candidate) && r.value.successful>=2).toList();
+        final winners=ranked.where((r)=>r.candidate.server['protocol']!='openvpn' && !checksProfileRoute(r.candidate) && r.value.successful>=2).take(8).toList();
         if(winners.isNotEmpty && status['installed']!=true && openvpn==null) await ensureCore();
         final verified=status['installed']==true && winners.isNotEmpty ? await runScan([for(final r in winners) (candidate:r.candidate,method:'head')],ticket,'Автовыбор · через Xray') : <({Candidate candidate,Quality value})>[];
         if (ticket.cancelled || !mounted) return;
-        final best=verified.where((r)=>r.value.successful>=2).firstOrNull;
-        if(best==null && openvpn==null) throw StateError('Ни один сервер не подтвердил минимум два стабильных ответа.');
-        server=(best??openvpn!).candidate.server;
+        final checked=[...balanced,...verified.where((r)=>r.value.successful>=2)]..sort((a,b)=>a.value.compare(b.value));
+        final best=checked.firstOrNull??openvpn;
+        if(best==null) {
+          final selectedCandidate=list.where((c)=>c.server['id']==server?['id']).firstOrNull;
+          if(selectedCandidate==null) throw StateError('Автовыбор не получил стабильных ответов. Выберите профиль вручную.');
+          final connectAnyway=await confirm('Автовыбор не получил стабильных ответов','Попробовать подключить выбранный профиль «${selectedCandidate.server['name']}» с его правилами? Проверка сайтов не подтвердила доступность.');
+          if(!connectAnyway || ticket.cancelled || !mounted) return;
+          server=selectedCandidate.server;
+        } else {
+          server=best.candidate.server;
+          notice('Автовыбор: ${server['name']} · ${best.value.median} мс');
+        }
         if(groupFor(server['id'] as String)==null) throw StateError('Профиль изменился во время проверки.');
-        notice('Автовыбор: ${server['name']} · ${(best??openvpn!).value.median} мс');
       }
       if (server == null || !mounted) return;
       if (server['protocol']!='openvpn' && status['installed']!=true && !await ensureCore()) return;

@@ -1,9 +1,10 @@
 import 'bridge.dart';
 
 class Quality {
-  Quality({required this.samples, required this.elapsed, required this.method, this.reason = '', this.balanced = false});
+  Quality({required this.samples, required this.elapsed, required this.method, this.reason = '', this.balanced = false, this.profileRoute = false});
   factory Quality.read(Json data, {bool balanced = false}) => Quality(
     balanced: balanced,
+    profileRoute: data['scope']=='profile',
     samples: (data['samples'] as List<dynamic>).cast<int?>(),
     elapsed: data['elapsed'] as int,
     method: data['method'] as String,
@@ -12,7 +13,7 @@ class Quality {
   final List<int?> samples;
   final int elapsed;
   final String method, reason;
-  final bool balanced;
+  final bool balanced, profileRoute;
   List<int> get replies => samples.whereType<int>().toList()..sort();
   int get successful => samples.whereType<int>().length;
   int? get median { final a = replies; return a.isEmpty ? null : (a[(a.length - 1) ~/ 2] + a[a.length ~/ 2]) ~/ 2; }
@@ -23,6 +24,7 @@ class Quality {
   String get scope => switch (method) {
     'icmp' => 'Эхо-ответ от адреса сервера, без прокси и без проверки порта.',
     'tcp' => 'Подключение к TCP-порту сервера, без проверки туннеля.',
+    'get' || 'head' when profileRoute => 'HTTPS с правилами всего профиля. Маршрут может идти через балансировщик или напрямую, если так настроено правило.',
     'get' || 'head' => balanced
       ? 'HTTPS через первый узел профиля Xray. Балансировщик в этой проверке не участвует.'
       : 'HTTPS-запрос через прокси выбранного профиля Xray.',
@@ -45,6 +47,7 @@ bool hasBalancer(Json server) {
   final balancers = routing is Map ? routing['balancers'] : null;
   return balancers is List && balancers.isNotEmpty;
 }
+bool checksProfileRoute(Candidate candidate) => candidate.group['routing']!=false && hasBalancer(candidate.server);
 String probeMethod(Json server, String preference) {
   final protocol = server['protocol'], network = (server['network'] as String? ?? '').toLowerCase();
   if (protocol == 'openvpn') {

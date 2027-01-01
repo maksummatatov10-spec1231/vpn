@@ -58,6 +58,24 @@ class ProbeTest {
                     val report=AndroidCore.proxyProbe(context,request,client)
                     assertTrue(report.toString(),report.getJSONArray("samples").isNull(0))
                     assertTrue(report.toString(),report.getString("reason").contains("403"))
+                    // The first node intentionally cannot relay this request. A
+                    // profile probe must apply the imported rule and use backup.
+                    val backup=profile.getJSONArray("outbounds").getJSONObject(0).put("tag","backup")
+                    val dead=JSONObject().put("protocol","socks").put("tag","main")
+                        .put("settings",JSONObject().put("address","127.0.0.1").put("port",1))
+                    val balanced=JSONObject().put("outbounds",JSONArray().put(dead).put(backup))
+                        .put("inbounds",JSONArray().put(JSONObject().put("protocol","socks").put("tag","original")))
+                        .put("routing",JSONObject().put("balancers",JSONArray().put(JSONObject().put("tag","pool")
+                            .put("selector",JSONArray().put("backup")))).put("rules",JSONArray().put(JSONObject().put("type","field")
+                            .put("inboundTag",JSONArray().put("original")).put("balancerTag","pool"))))
+                    val routed=request.put("config",balanced).put("profileRoute",true).put("method","head")
+                    endpoint.enqueue(MockResponse().setResponseCode(204))
+                    val whole=AndroidCore.proxyProbe(context,routed,client)
+                    assertEquals("profile",whole.getString("scope"))
+                    assertTrue(whole.toString(),whole.getJSONArray("samples").optLong(0)>0)
+                    assertEquals("HEAD",endpoint.takeRequest(4,TimeUnit.SECONDS)?.method)
+                    val first=AndroidCore.proxyProbe(context,routed.put("profileRoute",false),client)
+                    assertTrue(first.toString(),first.getJSONArray("samples").isNull(0))
                 } finally { relay.close();workers.shutdownNow() }
             }
         }

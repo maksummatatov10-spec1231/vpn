@@ -138,7 +138,7 @@ func TestXrayLoopback(t *testing.T) {
 	profile.Config["outbounds"] = append(array(profile.Config["outbounds"]), obj{"protocol": "blackhole", "tag": "block"})
 	profile.Config["routing"] = obj{"rules": []any{obj{"type": "field", "network": "tcp", "outboundTag": "block"}}}
 	for _, method := range []string{"get", "head"} {
-		body, _ := json.Marshal(probeRequest{Config: profile.Config, Method: method, URL: httpTarget.URL, Attempts: 3, Routing: true})
+		body, _ := json.Marshal(probeRequest{Config: profile.Config, Method: method, URL: httpTarget.URL, Attempts: 3})
 		r := httptest.NewRequest(http.MethodPost, "http://"+a.host+"/api/ping", strings.NewReader(string(body))).WithContext(ctx)
 		r.Header.Set("X-Orbit-Token", a.token)
 		w := httptest.NewRecorder()
@@ -188,6 +188,22 @@ func TestXrayLoopback(t *testing.T) {
 	bodyBytes, err := io.ReadAll(res.Body)
 	if err != nil || string(bodyBytes) != "through-xray" {
 		t.Fatalf("fallback response: %d %v", res.StatusCode, err)
+	}
+
+	for _, ruled := range []bool{false, true} {
+		p := probeRequest{Config: parsed.Profiles[0].Config, Method: "head", URL: httpTarget.URL, Attempts: 2, ProfileRoute: ruled}
+		result, err := engine.probe(ctx, p)
+		if err != nil || len(result.Samples) != 2 {
+			t.Fatalf("fallback probe: %+v %v", result, err)
+		}
+		if (result.Scope == "profile") != ruled {
+			t.Fatalf("wrong probe scope: %+v", result)
+		}
+		for _, sample := range result.Samples {
+			if (sample != nil) != ruled {
+				t.Fatalf("only the routed probe should reach backup: %+v", result)
+			}
+		}
 	}
 
 	if os.PathSeparator == '\\' {

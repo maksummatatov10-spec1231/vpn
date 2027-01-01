@@ -23,13 +23,13 @@ var proxyPingSlots = make(chan struct{}, proxyParallel)
 var directPingSlots = make(chan struct{}, 40)
 
 type probeRequest struct {
-	Host     string
-	Port     int
-	Method   string
-	URL      string
-	Config   obj
-	Routing  bool
-	Attempts int
+	Host         string
+	Port         int
+	Method       string
+	URL          string
+	Config       obj
+	ProfileRoute bool
+	Attempts     int
 }
 
 // Samples have one entry per completed attempt. Nil means the attempt failed.
@@ -39,6 +39,7 @@ type probeResult struct {
 	Elapsed int64    `json:"elapsed"`
 	Method  string   `json:"method"`
 	Reason  string   `json:"reason,omitempty"`
+	Scope   string   `json:"scope,omitempty"`
 }
 
 func (t *tunnel) probe(ctx context.Context, p probeRequest) (probeResult, error) {
@@ -90,8 +91,12 @@ func (t *tunnel) probe(ctx context.Context, p probeRequest) (probeResult, error)
 		if e != nil {
 			return result, e
 		}
-		// Verify this outbound, not a group rule that could bypass it or pick a different server.
-		cmd, done, port, e := launchCore(ctx, t.binary(), profile, false, "proxy")
+		// Full-profile checks use the same rules and fallback as Connect.
+		// Single-node checks intentionally ignore any route that could bypass it.
+		if p.ProfileRoute {
+			result.Scope = "profile"
+		}
+		cmd, done, port, e := launchCore(ctx, t.binary(), profile, p.ProfileRoute, "proxy")
 		if e != nil {
 			return result, e
 		}

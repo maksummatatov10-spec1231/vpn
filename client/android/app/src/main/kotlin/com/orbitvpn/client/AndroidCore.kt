@@ -226,7 +226,7 @@ internal object AndroidCore {
         val p=extract(JSONObject(config.toString()))?:error("Некорректный профиль Xray")
         val clean=p.getJSONObject("config")
         val inboundTags=clean.remove("orbitInboundTags") as? JSONArray
-        if(routing && inboundTags!=null) rebindImportedRules(clean,inboundTags)
+        if(routing && inboundTags!=null) rebindImportedRules(clean,inboundTags,"tun")
         if(!routing) {
             listOf("routing","dns","observatory","burstObservatory").forEach(clean::remove)
             clean.put("outbounds",JSONArray().put(clean.getJSONArray("outbounds").getJSONObject(0)))
@@ -236,7 +236,7 @@ internal object AndroidCore {
         return clean.put("inbounds",JSONArray().put(tun)).put("log",JSONObject().put("loglevel","none"))
             .put("env",JSONObject().put("xray.tun.fd",fd.toString()).put("xray.location.asset",assetDir))
     }
-    private fun rebindImportedRules(config:JSONObject, tags:JSONArray) {
+    private fun rebindImportedRules(config:JSONObject, tags:JSONArray, captureTag:String) {
         val rules=config.optJSONObject("routing")?.optJSONArray("rules") ?: return
         val aliases=(0 until tags.length()).map {tags.optString(it)}.toMutableSet()
         val dns=config.optJSONObject("dns")
@@ -248,7 +248,7 @@ internal object AndroidCore {
             val rule=rules.optJSONObject(i) ?: continue
             val inbound=rule.optJSONArray("inboundTag") ?: continue
             val refs=(0 until inbound.length()).map {inbound.optString(it)}
-            if(refs.any {it in aliases}) rule.put("inboundTag", JSONArray((refs.filterNot {it in aliases}+"tun").distinct()))
+            if(refs.any {it in aliases}) rule.put("inboundTag", JSONArray((refs.filterNot {it in aliases}+captureTag).distinct()))
         }
     }
     fun start(context: Context, config: JSONObject, protect: (Int)->Boolean) = synchronized(operations) {
@@ -309,15 +309,22 @@ internal object AndroidCore {
         require(url?.isHttps==true && url.username.isEmpty() && url.password.isEmpty()) {"Нужен HTTPS URL без логина и пароля"}
         val started=SystemClock.elapsedRealtime()
         val validated=extract(request.getJSONObject("config")) ?: error("Некорректный профиль Xray")
-        val outbound=validated.getJSONObject("config").getJSONArray("outbounds").getJSONObject(0)
+        val routed=request.optBoolean("profileRoute")
+        val clean=validated.getJSONObject("config")
+        val tags=clean.remove("orbitInboundTags") as? JSONArray
+        val outbound=clean.getJSONArray("outbounds").getJSONObject(0)
         val loopback=InetAddress.getByName("127.0.0.1")
         val port=ServerSocket(0,1,loopback).use {it.localPort}
         val password=UUID.randomUUID().toString()
         val authorization=Credentials.basic("orbit",password)
         val inSettings=JSONObject().put("accounts",JSONArray().put(JSONObject().put("user","orbit").put("pass",password)))
-        val config=JSONObject().put("log",JSONObject().put("loglevel","none"))
-            .put("outbounds",JSONArray().put(outbound))
-            .put("inbounds",JSONArray().put(JSONObject().put("listen","127.0.0.1").put("port",port).put("protocol","http").put("settings",inSettings)))
+        val config=if(routed) {
+            if(tags!=null) rebindImportedRules(clean,tags,"http")
+            clean.put("env",JSONObject().put("xray.location.asset",assets(context).absolutePath))
+        } else JSONObject().put("outbounds",JSONArray().put(outbound))
+        val inbound=JSONObject().put("listen","127.0.0.1").put("port",port).put("tag","http").put("protocol","http").put("settings",inSettings)
+        if(routed) inbound.put("sniffing",JSONObject().put("enabled",true).put("routeOnly",true).put("destOverride",JSONArray(listOf("http","tls","quic"))))
+        config.put("log",JSONObject().put("loglevel","none")).put("inbounds",JSONArray().put(inbound))
         val pool=ConnectionPool(0,1,TimeUnit.SECONDS)
         val client=base.newBuilder().proxy(java.net.Proxy(java.net.Proxy.Type.HTTP,InetSocketAddress(loopback,port)))
             .proxyAuthenticator { _, response ->

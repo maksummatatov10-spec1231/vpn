@@ -14,10 +14,10 @@ Json server(String id,String name,{String protocol='vless'}) => {'id':id,'name':
 Json group(String id,String name,List<Json> rows) => {'id':id,'name':name,'routing':true,'open':true,'servers':rows};
 
 class Fixture implements Engine {
-  Fixture(this.groups,{this.theme='light',this.automatic=false,this.tcpFails=false});
+  Fixture(this.groups,{this.theme='light',this.automatic=false,this.tcpFails=false,this.proxyFails=false});
   final List<Json> groups;
   final String theme;
-  final bool automatic,tcpFails;
+  final bool automatic,tcpFails,proxyFails;
   final List<Json> probes=[];
   String active='';
   Json get status=>{'active':active,'installed':true,'mode':active.isEmpty?'':'proxy','since':1700000000000};
@@ -32,8 +32,8 @@ class Fixture implements Engine {
         final host=body['host'] as String;
         final a=body['attempts'] as int;
         final good=host.startsWith('node-b');
-        final values=tcpFails && body['method']=='tcp'?<int?>[null,null,null]:good?<int?>[41,43,42]:<int?>[10,null,154];
-        return {'samples':values.take(a).toList(),'elapsed':180,'method':body['method']};
+        final values=(tcpFails && body['method']=='tcp'||proxyFails&&proxyMethods.contains(body['method']))?<int?>[null,null,null]:good?<int?>[41,43,42]:<int?>[10,null,154];
+        return {'samples':values.take(a).toList(),'elapsed':180,'method':body['method'],if(body['profileRoute']==true) 'scope':'profile'};
       case 'connect':active=body['id'] as String;return {'status':status};
       case 'disconnect':active='';return status;
     }
@@ -63,6 +63,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(fixture.probes.where((p)=>p['method']=='tcp').length,900);
     expect(fixture.probes.where((p)=>p['method']=='head'),isNotEmpty);
+    expect(fixture.active,'b');
+    await tester.pumpWidget(const SizedBox());
+  });
+  testWidgets('Auto probes a balanced profile with its rules rather than its first TCP endpoint', (tester) async {
+    final balanced=server('b','Резервный профиль')..['config']={'routing':{'balancers':[{'tag':'pool'}]}};
+    final fixture=Fixture([group('a','Профили',[balanced])],automatic:true,tcpFails:true);
+    await tester.binding.setSurfaceSize(const Size(1260,820));
+    addTearDown(()=>tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(OrbitApp(engine:fixture));await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('connection-toggle')));await tester.pumpAndSettle();
+    expect(fixture.probes.single['method'],'head');
+    expect(fixture.probes.single['profileRoute'],true);
+    expect(fixture.active,'b');
+    await tester.pumpWidget(const SizedBox());
+  });
+  testWidgets('Auto failure offers explicit connection to the selected profile', (tester) async {
+    final fixture=Fixture([group('a','Профили',[server('b','Выбранный')])],automatic:true,proxyFails:true);
+    await tester.binding.setSurfaceSize(const Size(1260,820));
+    addTearDown(()=>tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(OrbitApp(engine:fixture));await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('connection-toggle')));await tester.pumpAndSettle();
+    expect(fixture.active,isEmpty);
+    expect(find.text('Автовыбор не получил стабильных ответов'),findsOneWidget);
+    await tester.tap(find.text('Подтвердить'));await tester.pumpAndSettle();
     expect(fixture.active,'b');
     await tester.pumpWidget(const SizedBox());
   });
