@@ -20,10 +20,14 @@ on:
         description: Use the official libXray build matching Happ 4.13.0 in live tests only
         type: boolean
         default: false
+      comparison_tun:
+        description: Use a SOCKS-based TUN adapter for the live comparison only
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
-  group: android-${{ github.ref }}-${{ inputs.comparison_core && inputs.live_profiles && 'reference' || inputs.live_profiles && 'live' || 'smoke' }}
+  group: android-${{ github.ref }}-${{ inputs.comparison_tun && inputs.live_profiles && 'socks' || inputs.comparison_core && inputs.live_profiles && 'reference' || inputs.live_profiles && 'live' || 'smoke' }}
   cancel-in-progress: true
 jobs:
   build:
@@ -67,6 +71,14 @@ jobs:
           curl -fL --retry 3 'https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip' -o "$temp/core.zip"
           echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  $temp/core.zip" | sha256sum -c -
           unzip -j "$temp/core.zip" geoip.dat geosite.dat -d client/android/app/src/main/assets/xray
+      - name: Install checksum-verified HEV adapter for instrumentation only
+        if: ${{ inputs.live_profiles && inputs.comparison_tun }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          package=client/android/app/libs/hev-socks5-tunnel.aar
+          curl -fsSL --retry 3 'https://github.com/heiher/hev-socks5-tunnel/releases/download/2.20.0/hev-socks5-tunnel.aar' -o "$package"
+          echo "ae8a2e96b80b4eccccd037805a4bb4a278090c89dbcae8bc6fcb7634e9a255b9  $package" | sha256sum -c -
       - name: Resolve Flutter packages
         working-directory: client
         run: flutter pub get
@@ -112,6 +124,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         env:
           ORBIT_ANDROID_LIVE: ${{ inputs.live_profiles && '1' || '' }}
+          ORBIT_SOCKS_TUN: ${{ inputs.live_profiles && inputs.comparison_tun && '1' || '0' }}
           ORBIT_ANDROID_PROFILE_1: ${{ inputs.live_profiles && secrets.ORBIT_DIAG_AVTO || '' }}
           ORBIT_ANDROID_PROFILE_2: ${{ inputs.live_profiles && secrets.ORBIT_DIAG_DE_LTE || '' }}
           ORBIT_ANDROID_PROFILE_3: ${{ inputs.live_profiles && secrets.ORBIT_DIAG_NL_LTE || '' }}

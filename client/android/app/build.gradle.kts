@@ -27,6 +27,8 @@ android {
 }
 flutter { source = "../.." }
 dependencies {
+    val comparisonTun=file("libs/hev-socks5-tunnel.aar")
+    if(comparisonTun.isFile) androidTestImplementation(files(comparisonTun))
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")

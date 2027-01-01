@@ -72,6 +72,7 @@ class LiveProfileTest {
     }
 
     @Test fun liveRoutedPingAndSiteThroughAndroidVpn() {
+        val testTunnel=if(InstrumentationRegistry.getArguments().getString("orbit_socks_tun")=="1") SocksTestTunnel else null
         val shell=instrumentation.uiAutomation
         ParcelFileDescriptor.AutoCloseInputStream(shell.executeShellCommand("am start -W -n com.orbitvpn.client/.MainActivity"))
             .use {it.readBytes()}
@@ -103,7 +104,7 @@ class LiveProfileTest {
             var tunnelPing="not-tested"
             try {
                 val request=JSONObject().put("id","ci-live-$index").put("config",imported).put("routing",true)
-                OrbitVpnService.connectForTunTest(context,request).get(15,TimeUnit.SECONDS)
+                OrbitVpnService.connectForTunTest(context,request,testTunnel).get(15,TimeUnit.SECONDS)
                 tunnel="not-active"
                 if(activeVpn()) {
                     tunnel="active"
@@ -111,6 +112,7 @@ class LiveProfileTest {
                     page=open(pageUrl,200,true)
                 }
             } catch (_:Exception) { /* Report fixed stages only. */ }
+            catch (_:LinkageError) { tunnel="adapter-unavailable" }
             finally {runCatching {OrbitVpnService.disconnect(context).get(15,TimeUnit.SECONDS)}}
             Log.i("OrbitLiveCheck","ORBIT_ANDROID_PROFILE $index ping=$ping tun=$tunnel tunPing=$tunnelPing page=$page")
             if(!ping.startsWith("ok-") || tunnelPing!="ok" || page!="ok") allPassed=false

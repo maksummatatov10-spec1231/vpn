@@ -195,7 +195,8 @@ class ProbeTest {
                 assertFalse(runtime.getJSONArray("inbounds").getJSONObject(0).getJSONObject("sniffing").getBoolean("routeOnly"))
                 assertFalse(runtime.has("orbitDestinationSniffProtocols"))
                 assertEquals("http",runtime.getJSONArray("inbounds").getJSONObject(0).getJSONObject("sniffing").getJSONArray("destOverride").getString(0))
-                OrbitVpnService.connectForTunTest(context,JSONObject().put("id","test-tun").put("config",config)).get(15,TimeUnit.SECONDS)
+                val adapter=if(InstrumentationRegistry.getArguments().getString("orbit_socks_tun")=="1") SocksTestTunnel else null
+                OrbitVpnService.connectForTunTest(context,JSONObject().put("id","test-tun").put("config",config),adapter).get(15,TimeUnit.SECONDS)
                 // The debug seam includes the instrumentation UID in the VPN.
                 // TEST-NET avoids touching any remote endpoint. The reply must
                 // come back through the imported UDP DNS rule before TCP starts.
