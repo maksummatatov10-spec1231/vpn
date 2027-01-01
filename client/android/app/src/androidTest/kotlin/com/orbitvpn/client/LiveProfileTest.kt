@@ -33,7 +33,7 @@ class LiveProfileTest {
     private fun open(url:String, code:Int, checkPage:Boolean=false):String {
         val pool=ConnectionPool(0,1,TimeUnit.SECONDS)
         val client=OkHttpClient.Builder().proxy(Proxy.NO_PROXY).connectionPool(pool)
-            .followRedirects(false).retryOnConnectionFailure(false).callTimeout(12,TimeUnit.SECONDS).build()
+            .followRedirects(false).retryOnConnectionFailure(false).callTimeout(8,TimeUnit.SECONDS).build()
         return try {
             client.newCall(Request.Builder().url(url).build()).execute().use { response ->
                 if(response.code!=code) "http-${response.code}"
@@ -62,7 +62,7 @@ class LiveProfileTest {
 
     private fun activeVpn():Boolean {
         val manager=context.getSystemService(ConnectivityManager::class.java) ?: return false
-        val end=SystemClock.elapsedRealtime()+5000
+        val end=SystemClock.elapsedRealtime()+4000
         do {
             val network=manager.activeNetwork
             if(manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true) return true
@@ -99,6 +99,7 @@ class LiveProfileTest {
             error("Private input did not import")
         }
         val ping=probe(imported)
+        Log.i("OrbitLiveCheck","ORBIT_ANDROID_STAGE $index ping=$ping")
         var page="not-tested"
         var tunnel="startup-failed"
         var tunnelPing="not-tested"
@@ -108,11 +109,13 @@ class LiveProfileTest {
             tunnel="not-active"
             if(activeVpn()) {
                 tunnel="active"
+                Log.i("OrbitLiveCheck","ORBIT_ANDROID_STAGE $index tun=active")
                 tunnelPing=open(pingUrl,204).let { if(it=="ok") it else open(backupUrl,204) }
                 page=open(pageUrl,200,true)
             }
         } catch (_:Exception) { /* Report fixed stages only. */ }
         catch (_:LinkageError) { tunnel="adapter-unavailable" }
+        Log.i("OrbitLiveCheck","ORBIT_ANDROID_STAGE $index tunPing=$tunnelPing page=$page")
         val stopped=runCatching {OrbitVpnService.disconnect(context).get(12,TimeUnit.SECONDS)}.isSuccess
         Log.i("OrbitLiveCheck","ORBIT_ANDROID_PROFILE $index ping=$ping tun=$tunnel tunPing=$tunnelPing page=$page stopped=$stopped")
         assertTrue("Live Android checks did not pass for this profile",

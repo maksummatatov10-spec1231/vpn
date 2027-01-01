@@ -52,10 +52,10 @@ for i in 1 2 3; do
   adb shell am force-stop "$app"
   adb logcat -c
   test_status=0
-  timeout 100 adb shell am instrument -w -r -e class com.orbitvpn.client.LiveProfileTest \
+  timeout 125 adb shell am instrument -w -r -e class com.orbitvpn.client.LiveProfileTest \
     -e orbit_profile "$i" -e orbit_socks_tun "${ORBIT_SOCKS_TUN:-0}" \
     "$app.test/androidx.test.runner.AndroidJUnitRunner" >"$log" 2>&1 || test_status=$?
-  results=$(adb logcat -d -s OrbitLiveCheck:I -v raw | grep -E "^ORBIT_ANDROID_(CONTROL ping=$marker page=$marker|PROFILE $i (import=(missing|size|rejected|invalid)|ping=$marker tun=$marker tunPing=$marker page=$marker stopped=(true|false)))$" || true)
+  results=$(adb logcat -d -s OrbitLiveCheck:I -v raw | grep -E "^ORBIT_ANDROID_(CONTROL ping=$marker page=$marker|STAGE $i (ping=$marker|tun=active|tunPing=$marker page=$marker)|PROFILE $i (import=(missing|size|rejected|invalid)|ping=$marker tun=$marker tunPing=$marker page=$marker stopped=(true|false)))$" || true)
   while IFS= read -r line; do
     [[ -z "$line" ]] || printf '::notice title=Live Android::%s\n' "$line"
   done <<< "$results"
