@@ -126,14 +126,20 @@ class LiveProfileTest {
             Log.i("OrbitLiveCheck","ORBIT_ANDROID_PROFILE $index import=$importStage")
             error("Private input did not import")
         }
-        val ping=probe(imported)
+        val profile=if(youtube && args.getString("orbit_endpoint_dns")=="1") {
+            val (resolved,count)=EndpointResolutionExperiment.forActiveNetwork(context,imported)
+            Log.i("OrbitLiveCheck","ORBIT_ANDROID_ENDPOINTS $index rewritten=$count")
+            check(count>0) {"No eligible server address was resolved from the underlying network"}
+            resolved
+        } else imported
+        val ping=probe(profile)
         Log.i("OrbitLiveCheck","ORBIT_ANDROID_STAGE $index ping=$ping")
-        if(youtube) Log.i("OrbitLiveCheck","ORBIT_ANDROID_YOUTUBE $index routed=${probe(imported,pageUrl,"get")}")
+        if(youtube) Log.i("OrbitLiveCheck","ORBIT_ANDROID_YOUTUBE $index routed=${probe(profile,pageUrl,"get")}")
         var page="not-tested"
         var tunnel="startup-failed"
         var tunnelPing="not-tested"
         try {
-            val request=JSONObject().put("id","ci-live-$index").put("config",imported).put("routing",true)
+            val request=JSONObject().put("id","ci-live-$index").put("config",profile).put("routing",true)
             OrbitVpnService.connectForTunTest(context,request,testTunnel).get(15,TimeUnit.SECONDS)
             tunnel="not-active"
             if(activeVpn()) {

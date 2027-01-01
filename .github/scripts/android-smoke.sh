@@ -72,7 +72,7 @@ python3 - <<'PYTEST'
 from pathlib import Path
 from os import environ
 text=Path(environ['RUNNER_TEMP'],'orbit-probe-device.log').read_text()
-if 'OK (6 tests)' not in text:
+if 'OK (7 tests)' not in text:
     print('::error::'+text[-3800:].replace('%','%25').replace('\n','%0A'))
     raise SystemExit(1)
 PYTEST

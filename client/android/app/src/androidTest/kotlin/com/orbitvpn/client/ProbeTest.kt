@@ -141,6 +141,33 @@ class ProbeTest {
         assertEquals(AndroidCore.tunnelDns(JSONObject(),true),AndroidCore.tunnelDns(profile,false))
     }
 
+    @Test fun endpointExperimentKeepsAuthenticationAndRoutingIntact() {
+        val original=JSONObject("""{
+            "dns":{"queryStrategy":"UseIPv4"},
+            "routing":{"rules":[{"type":"field","network":"tcp","outboundTag":"relay"}]},
+            "outbounds":[
+              {"tag":"relay","protocol":"vless","settings":{"vnext":[{"address":"endpoint.example.test","port":443}]},
+                "streamSettings":{"network":"tcp","security":"reality","realitySettings":{"serverName":"identity.example.test","fingerprint":"safari"}}},
+              {"protocol":"vless","settings":{"vnext":[{"address":"ws.example.test","port":443}]},
+                "streamSettings":{"network":"ws","security":"tls","tlsSettings":{"serverName":"ws.example.test"}}},
+              {"protocol":"vless","settings":{"vnext":[{"address":"no-name.example.test","port":443}]},
+                "streamSettings":{"network":"tcp","security":"reality","realitySettings":{}}}
+            ]
+        }""")
+        val untouched=original.toString()
+        val (resolved,count)=EndpointResolutionExperiment.rewrite(original) { host ->
+            assertEquals("endpoint.example.test",host)
+            listOf(InetAddress.getByName("2001:db8::95"),InetAddress.getByName("192.0.2.95"))
+        }
+        assertEquals(1,count)
+        assertEquals(untouched,original.toString())
+        val outbound=resolved.getJSONArray("outbounds")
+        val peer=outbound.getJSONObject(0).getJSONObject("settings").getJSONArray("vnext").getJSONObject(0)
+        assertEquals("192.0.2.95",peer.getString("address"))
+        peer.put("address","endpoint.example.test")
+        assertEquals(untouched,resolved.toString())
+    }
+
     @Test fun androidVpnTunForwardsDnsAndAnAppRequestWithImportedDestinationSniffing() {
         val shell=InstrumentationRegistry.getInstrumentation().uiAutomation
         fun command(cmd:String)=ParcelFileDescriptor.AutoCloseInputStream(shell.executeShellCommand(cmd))

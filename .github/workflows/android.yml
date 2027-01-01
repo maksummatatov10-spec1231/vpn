@@ -20,6 +20,10 @@ on:
         description: Focus the live check on YouTube with the AutoSelect profile only
         type: boolean
         default: false
+      comparison_endpoint_dns:
+        description: Pre-resolve eligible AutoSelect server endpoints for a focused A/B diagnostic
+        type: boolean
+        default: false
       comparison_core:
         description: Use the official libXray build matching Happ 4.8.0 in live tests only
         type: boolean
@@ -31,7 +35,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: android-${{ github.ref }}-${{ inputs.comparison_tun && inputs.live_profiles && 'socks' || inputs.comparison_core && inputs.live_profiles && 'reference' || inputs.live_profiles && 'live' || 'smoke' }}
+  group: android-${{ github.ref }}-${{ inputs.comparison_endpoint_dns && inputs.youtube_autoselect && inputs.live_profiles && 'endpoint-dns' || inputs.comparison_tun && inputs.live_profiles && 'socks' || inputs.comparison_core && inputs.live_profiles && 'reference' || inputs.live_profiles && 'live' || 'smoke' }}
   cancel-in-progress: true
 jobs:
   build:
@@ -129,6 +133,7 @@ jobs:
         env:
           ORBIT_ANDROID_LIVE: ${{ inputs.live_profiles && '1' || '' }}
           ORBIT_YOUTUBE_AUTOSELECT: ${{ inputs.live_profiles && inputs.youtube_autoselect && '1' || '0' }}
+          ORBIT_ENDPOINT_DNS: ${{ inputs.live_profiles && inputs.youtube_autoselect && inputs.comparison_endpoint_dns && '1' || '0' }}
           ORBIT_SOCKS_TUN: ${{ inputs.live_profiles && inputs.comparison_tun && '1' || '0' }}
           ORBIT_ANDROID_PROFILE_1: ${{ inputs.live_profiles && secrets.ORBIT_DIAG_AVTO || '' }}
           ORBIT_ANDROID_PROFILE_2: ${{ inputs.live_profiles && !inputs.youtube_autoselect && secrets.ORBIT_DIAG_DE_LTE || '' }}

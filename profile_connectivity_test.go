@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -159,6 +160,9 @@ func TestPrivateProfileConnectivity(t *testing.T) {
 				t.FailNow()
 			}
 			p := result.Profiles[0]
+			if id == 1 {
+				checkResolvedEndpoints(t, binary, p)
+			}
 			// Run the rollback candidate first so its results survive the CI
 			// annotation limit, regardless of the current core's result.
 			if previous != "" {
@@ -226,6 +230,66 @@ func TestPrivateProfileConnectivity(t *testing.T) {
 				checkPrivateHTTPS(t, id, binary, single, false, fmt.Sprintf("node %d only", node), false)
 			}
 		})
+	}
+}
+
+// Try one OS-resolved address per family for each eligible AutoSelect server.
+// Do not change any transport parameters, authentication or certificate identity.
+// The runner publishes only node/family/result, never the queried host or IP.
+func checkResolvedEndpoints(t *testing.T, binary string, profile Profile) {
+	t.Helper()
+	for i, value := range array(profile.Config["outbounds"]) {
+		if i >= 3 {
+			break
+		}
+		o := object(value)
+		stream := object(o["streamSettings"])
+		header := object(object(stream["tcpSettings"])["header"])
+		if raw := object(object(stream["rawSettings"])["header"]); raw != nil {
+			header = raw
+		}
+		peers := array(object(o["settings"])["vnext"])
+		if str(o["protocol"]) != "vless" || str(stream["security"]) != "reality" ||
+			(str(stream["network"]) != "tcp" && str(stream["network"]) != "raw") ||
+			str(object(stream["realitySettings"])["serverName"]) == "" ||
+			(str(header["type"]) != "" && str(header["type"]) != "none") || len(peers) != 1 {
+			continue
+		}
+		host := str(object(peers[0])["address"])
+		if _, err := netip.ParseAddr(host); err == nil || !validHost(host) || strings.Contains(host, ":") {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+		addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		cancel()
+		if err != nil {
+			diagnosticResult(1, "YouTube pre-resolved node %d: system DNS returned no IP", i+1)
+			continue
+		}
+		seen := map[bool]bool{}
+		for _, addr := range addresses {
+			addr = addr.Unmap()
+			if !addr.IsGlobalUnicast() || seen[addr.Is4()] {
+				continue
+			}
+			seen[addr.Is4()] = true
+			family := 6
+			if addr.Is4() {
+				family = 4
+			}
+			candidate := obj{}
+			b, err := json.Marshal(o)
+			if err != nil || json.Unmarshal(b, &candidate) != nil {
+				continue
+			}
+			object(array(object(candidate["settings"])["vnext"])[0])["address"] = addr.String()
+			p, err := fromConfig(obj{"outbounds": []any{candidate}})
+			if err != nil {
+				continue
+			}
+			label := fmt.Sprintf("pre-resolved node %d IPv%d", i+1, family)
+			checkPrivateHTTPS(t, 1, binary, p, false, label, false)
+		}
 	}
 }
 
