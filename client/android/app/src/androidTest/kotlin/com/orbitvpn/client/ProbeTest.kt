@@ -58,6 +58,7 @@ class ProbeTest {
                     val report=AndroidCore.proxyProbe(context,request,client)
                     assertTrue(report.toString(),report.getJSONArray("samples").isNull(0))
                     assertTrue(report.toString(),report.getString("reason").contains("403"))
+                    assertEquals("GET",endpoint.takeRequest(4,TimeUnit.SECONDS)?.method)
                     // The first node intentionally cannot relay this request. A
                     // profile probe must apply the imported rule and use backup.
                     val backup=profile.getJSONArray("outbounds").getJSONObject(0).put("tag","backup")
