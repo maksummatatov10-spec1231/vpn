@@ -8,6 +8,11 @@ clear_inputs() {
   rm -f -- "$log"
 }
 trap clear_inputs EXIT
+adb install -r client/build/app/outputs/apk/debug/app-debug.apk >/dev/null
+probe_test=$(find client/build/app/outputs/apk -type f -name '*androidTest.apk' -print -quit)
+adb install -r "$probe_test" >/dev/null
+adb shell cmd appops set "$app" ACTIVATE_VPN allow
+adb shell input keyevent 82
 adb shell run-as "$app" mkdir -p files >/dev/null
 for i in 1 2 3; do
   env_name="ORBIT_ANDROID_PROFILE_$i"

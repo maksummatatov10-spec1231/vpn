@@ -1,7 +1,11 @@
 package com.orbitvpn.client
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.VpnService
+import android.os.SystemClock
 import android.os.ParcelFileDescriptor
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -195,7 +199,8 @@ class ProbeTest {
                 // The debug seam includes the instrumentation UID in the VPN.
                 // TEST-NET avoids touching any remote endpoint. The reply must
                 // come back through the imported UDP DNS rule before TCP starts.
-                val resolved=lookupThroughTun(host,AndroidCore.tunnelDns(config,true).single())
+                val resolver=AndroidCore.tunnelDns(config,true).single()
+                val resolved=lookupThroughTun(awaitVpnNetwork(resolver),host,resolver)
                 assertEquals(destination,resolved.hostAddress)
                 val result=Socket().use { probe ->
                     probe.soTimeout=6000
@@ -238,12 +243,25 @@ class ProbeTest {
         assertTrue(error,error?.startsWith("Нужен HTTPS URL")==true)
     }
 
-    private fun lookupThroughTun(host:String, resolver:InetAddress):InetAddress {
+    private fun awaitVpnNetwork(resolver:InetAddress):Network {
+        val manager=context.getSystemService(ConnectivityManager::class.java) ?: error("No connectivity manager")
+        val deadline=SystemClock.elapsedRealtime()+5000
+        while(SystemClock.elapsedRealtime()<deadline) {
+            val network=manager.activeNetwork
+            if(network!=null && manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true &&
+                manager.getLinkProperties(network)?.dnsServers?.contains(resolver)==true) return network
+            SystemClock.sleep(100)
+        }
+        error("Android did not publish the VPN network with the expected DNS resolver")
+    }
+
+    private fun lookupThroughTun(network:Network, host:String, resolver:InetAddress):InetAddress {
         val header=byteArrayOf(0x4f,0x52,1,0,0,1,0,0,0,0,0,0)
         val qname=host.split('.').flatMap { label -> listOf(label.length.toByte())+label.toByteArray().toList() }.toByteArray()
         val query=header+qname+byteArrayOf(0,0,1,0,1) // A, IN
         return DatagramSocket().use { socket ->
             socket.soTimeout=5000
+            network.bindSocket(socket)
             socket.connect(resolver,53)
             socket.send(DatagramPacket(query,query.size,resolver,53))
             val packet=DatagramPacket(ByteArray(512),512)

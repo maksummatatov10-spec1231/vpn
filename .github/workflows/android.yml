@@ -52,12 +52,15 @@ jobs:
           curl -fL --retry 3 'https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip' -o "$temp/core.zip"
           echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  $temp/core.zip" | sha256sum -c -
           unzip -j "$temp/core.zip" geoip.dat geosite.dat -d client/android/app/src/main/assets/xray
+      - name: Resolve Flutter packages
+        working-directory: client
+        run: flutter pub get
       - name: Compile release APK
+        if: ${{ !inputs.live_profiles }}
         working-directory: client
         shell: bash
         run: |
           set -o pipefail
-          flutter pub get
           if ! flutter build apk --release --target-platform android-arm64,android-x64 2>&1 | tee "$RUNNER_TEMP/orbit-apk.log"; then
             python -c 'import os,pathlib; t=pathlib.Path(os.environ["RUNNER_TEMP"],"orbit-apk.log").read_text(); print("::error::"+"\n".join(t.splitlines()[-60:]).replace("%","%25").replace("\n","%0A"))'
             exit 1
@@ -72,7 +75,7 @@ jobs:
             exit 1
           fi
       - name: Stage the release APK
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.live_profiles }}
         shell: bash
         run: |
           for candidate in client/build/app/outputs/{flutter-apk,apk/release}/app-release.apk; do
