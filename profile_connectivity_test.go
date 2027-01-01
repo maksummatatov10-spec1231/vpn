@@ -152,6 +152,13 @@ func TestPrivateProfileConnectivity(t *testing.T) {
 				t.FailNow()
 			}
 			p := result.Profiles[0]
+			// Run the rollback candidate first so its results survive the CI
+			// annotation limit, regardless of the current core's result.
+			if previous != "" {
+				matchedRoute := checkPrivateHTTPS(t, id, previous, p, true, "full routing with Happ 4.8.0 core", true)
+				matchedNode := checkPrivateHTTPS(t, id, previous, p, false, "first node with Happ 4.8.0 core", false)
+				diagnosticResult(id, "Happ 4.8.0 core: routed HTTPS=%t; first-node HTTPS=%t", matchedRoute, matchedNode)
+			}
 			// Compare the original inbound behavior on the same runner and core.
 			// Only the local listen address and port are replaced. Unrelated
 			// original listeners and unsafe top-level fields are never loaded.
@@ -194,10 +201,7 @@ func TestPrivateProfileConnectivity(t *testing.T) {
 				diagnosticResult(id, "no HTTPS response with profile routing enabled")
 				t.Fail()
 			}
-			if !checkPrivateHTTPS(t, id, binary, p, false, "first node only", true) && previous != "" {
-				checkPrivateHTTPS(t, id, previous, p, true, "full routing with Happ 4.8.0 core", true)
-				checkPrivateHTTPS(t, id, previous, p, false, "first node with Happ 4.8.0 core", false)
-			}
+			checkPrivateHTTPS(t, id, binary, p, false, "first node only", true)
 			node := 0
 			for _, raw := range array(p.Config["outbounds"]) {
 				if auxiliaryProtocol(str(object(raw)["protocol"])) {
