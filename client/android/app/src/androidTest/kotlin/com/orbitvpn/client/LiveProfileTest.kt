@@ -21,8 +21,11 @@ import java.io.File
 import java.net.Proxy
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.UnknownHostException
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /** Explicit GitHub Actions run only. Never print input profiles or exceptions. */
 @RunWith(AndroidJUnit4::class)
@@ -35,7 +38,20 @@ class LiveProfileTest {
 
     private fun open(url:String, code:Int, title:String?=null, dns:Dns=Dns.SYSTEM):String {
         val pool=ConnectionPool(0,1,TimeUnit.SECONDS)
-        val client=OkHttpClient.Builder().proxy(Proxy.NO_PROXY).dns(dns).connectionPool(pool)
+        // OkHttp cancellation may not interrupt Android's synchronous DNS
+        // lookup. Bound that stage separately so it cannot hide later results.
+        val worker=Executors.newSingleThreadExecutor { task -> Thread(task,"orbit-live-dns").apply {isDaemon=true} }
+        val boundedDns=object:Dns {
+            override fun lookup(hostname:String):List<InetAddress> {
+                val query=worker.submit<List<InetAddress>> {dns.lookup(hostname)}
+                return try {query.get(4,TimeUnit.SECONDS)}
+                catch (e:Exception) {
+                    query.cancel(true)
+                    throw UnknownHostException().apply { if(e is TimeoutException) initCause(e) }
+                }
+            }
+        }
+        val client=OkHttpClient.Builder().proxy(Proxy.NO_PROXY).dns(boundedDns).connectionPool(pool)
             .followRedirects(false).retryOnConnectionFailure(false).callTimeout(8,TimeUnit.SECONDS).build()
         return try {
             client.newCall(Request.Builder().url(url).build()).execute().use { response ->
@@ -43,11 +59,11 @@ class LiveProfileTest {
                 else if(title!=null && !response.peekBody(64*1024L).string().contains(title)) "unexpected-body"
                 else "ok"
             }
-        } catch (_:java.net.UnknownHostException) {"dns"}
+        } catch (e:UnknownHostException) {if(e.cause is TimeoutException) "dns-timeout" else "dns"}
         catch (_:javax.net.ssl.SSLException) {"tls"}
         catch (_:java.io.InterruptedIOException) {"timeout"}
         catch (_:Exception) {"no-response"}
-        finally { pool.evictAll() }
+        finally { pool.evictAll();worker.shutdownNow() }
     }
 
     private fun probe(config:JSONObject,url:String=pingUrl,method:String="head"):String {
@@ -123,15 +139,16 @@ class LiveProfileTest {
             if(activeVpn()) {
                 tunnel="active"
                 Log.i("OrbitLiveCheck","ORBIT_ANDROID_STAGE $index tun=active")
-                tunnelPing=open(pingUrl,204).let { if(it=="ok") it else open(backupUrl,204) }
-                page=open(pageUrl,200,title)
                 if(youtube) {
                     val ipv4Control=if(youtubeIpv4.isNotEmpty()) open(pageUrl,200,title,object:Dns {
                         override fun lookup(hostname:String):List<InetAddress> =
-                            if(hostname==youtubeHost) youtubeIpv4 else throw java.net.UnknownHostException()
+                            if(hostname==youtubeHost) youtubeIpv4 else throw UnknownHostException()
                     }) else "not-tested"
-                    Log.i("OrbitLiveCheck","ORBIT_ANDROID_YOUTUBE $index tun_system_dns=$page tun_ipv4_control=$ipv4Control")
+                    Log.i("OrbitLiveCheck","ORBIT_ANDROID_YOUTUBE $index tun_ipv4_control=$ipv4Control")
                 }
+                page=open(pageUrl,200,title)
+                if(youtube) Log.i("OrbitLiveCheck","ORBIT_ANDROID_YOUTUBE $index tun_system_dns=$page")
+                tunnelPing=open(pingUrl,204).let { if(it=="ok") it else open(backupUrl,204) }
             }
         } catch (_:Exception) { /* Report fixed stages only. */ }
         catch (_:LinkageError) { tunnel="adapter-unavailable" }
