@@ -8,7 +8,14 @@ on:
       - 'client/pubspec.yaml'
       - '.github/workflows/android.yml'
       - '.github/scripts/android-smoke.sh'
+      - '.github/scripts/android-live-profiles.sh'
+      - '.github/scripts/android-checks.sh'
   workflow_dispatch:
+    inputs:
+      live_profiles:
+        description: Verify the three configured private profiles on the Android emulator
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -85,13 +92,18 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Install APK, verify network probes, and capture phone screen
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          ORBIT_ANDROID_LIVE: ${{ inputs.live_profiles && '1' || '' }}
+          ORBIT_ANDROID_PROFILE_1: ${{ inputs.live_profiles && secrets.ORBIT_DIAG_AVTO || '' }}
+          ORBIT_ANDROID_PROFILE_2: ${{ inputs.live_profiles && secrets.ORBIT_DIAG_DE_LTE || '' }}
+          ORBIT_ANDROID_PROFILE_3: ${{ inputs.live_profiles && secrets.ORBIT_DIAG_NL_LTE || '' }}
         with:
           api-level: 34
           arch: x86_64
           target: google_apis
           profile: pixel_6
           disable-animations: true
-          script: bash .github/scripts/android-smoke.sh
+          script: bash .github/scripts/android-checks.sh
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
