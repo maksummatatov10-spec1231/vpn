@@ -19,14 +19,14 @@ jobs:
         with:
           go-version: '1.26.4'
           cache: false
-      - name: Inspect the public release without running it
+      - name: Inspect Happ 4.8.0 without running it
         shell: bash
         run: |
           set -euo pipefail
           apk="$RUNNER_TEMP/reference.apk"
           curl -fsSL --retry 3 --max-time 90 \
-            'https://github.com/happ-proxy/happ-android/releases/download/4.13.0/Happ.apk' -o "$apk"
-          echo "a43952f87ad400b92dbb6fac43cc7325977d6af12d59dba72ee03d6c0557b8e8  $apk" | sha256sum -c -
+            'https://github.com/happ-proxy/happ-android/releases/download/4.8.0/Happ.apk' -o "$apk"
+          echo "8969af9f411839070a06c6f13de96824fcff31a5e43ec61f0de90c53d675551b  $apk" | sha256sum -c -
           python3 .github/scripts/reference-android-core.py "$apk" | while IFS= read -r line; do
             printf '::notice title=Reference Android core::%s\n' "$line"
           done
