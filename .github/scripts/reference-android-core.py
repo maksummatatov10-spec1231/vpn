@@ -21,6 +21,8 @@ def scan(apk):
                      and 0 < entry.file_size <= (80 << 20)]
         for entry in libraries:
             name = Path(entry.filename).name
+            if re.search(r"tun|socks|xray|vpn|gojni", name, re.I):
+                print(f"Android networking library: {name}")
             data = archive.read(entry)
             if not data.startswith(b"\x7fELF"):
                 continue

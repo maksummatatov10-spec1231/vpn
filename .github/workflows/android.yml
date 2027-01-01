@@ -23,7 +23,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: android-${{ github.ref }}
+  group: android-${{ github.ref }}-${{ inputs.comparison_core && inputs.live_profiles && 'reference' || inputs.live_profiles && 'live' || 'smoke' }}
   cancel-in-progress: true
 jobs:
   build:

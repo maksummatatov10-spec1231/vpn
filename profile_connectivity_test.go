@@ -253,8 +253,8 @@ func originalProfileListener(raw string, p Profile, proto string) func(int) obj 
 
 // A plain public HTTP request is a diagnostic, not a ping success. It
 // distinguishes failure to relay any HTTP response from failure specific to
-// TLS on the destination leg. Use CONNECT even for this control: sending an
-// absolute URI to the local HTTP proxy could produce its own HTTP error.
+// TLS on the destination leg. Use the original SOCKS listener: sending an
+// absolute URI to the local HTTP listener could produce its own HTTP error.
 func plainHTTPThroughCore(ctx context.Context, proxyPort int, scheme string) string {
 	// SOCKS receives the original domain name; there is no local DNS lookup
 	// for the target and no direct retry outside the selected outbound.
