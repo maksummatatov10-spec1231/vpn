@@ -1,0 +1,21 @@
+{
+  "remarks": "Synthetic LTE-style failover",
+  "inbounds": [{"protocol":"socks","tag":"old-socks","port":12080}],
+  "outbounds": [
+    {"protocol":"vless","tag":"main-node","settings":{"vnext":[{"address":"main.example.test","port":443,"users":[{"id":"11111111-2222-4333-8444-555555555555","encryption":"none"}]}]}},
+    {"protocol":"vless","tag":"backup-node","settings":{"vnext":[{"address":"backup.example.test","port":443,"users":[{"id":"11111111-2222-4333-8444-555555555555","encryption":"none"}]}]}},
+    {"protocol":"loopback","tag":"fallback-dispatch","settings":{"inboundTag":"backup-internal"}}
+  ],
+  "observatory": {"subjectSelector":["main-"],"probeURL":"http://127.0.0.1:1/probe","probeInterval":"5m"},
+  "routing": {
+    "balancers": [
+      {"tag":"main","selector":["main-"],"fallbackTag":"fallback-dispatch","strategy":{"type":"random"}},
+      {"tag":"backup","selector":["backup-"],"fallbackTag":"backup-node","strategy":{"type":"random"}}
+    ],
+    "rules": [
+      {"type":"field","inboundTag":["backup-internal"],"balancerTag":"backup"},
+      {"type":"field","inboundTag":["old-socks"],"network":"tcp,udp","balancerTag":"main"},
+      {"type":"field","network":"tcp,udp","balancerTag":"main"}
+    ]
+  }
+}

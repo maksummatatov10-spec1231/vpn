@@ -1,0 +1,3 @@
+-keep class libXray.** { *; }
+-keep class libxray.** { *; }
+-keep class go.** { *; }

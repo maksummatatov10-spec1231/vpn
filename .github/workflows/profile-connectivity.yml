@@ -1,0 +1,72 @@
+name: Private profile connectivity
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/profile-connectivity.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  connectivity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.4'
+          cache: false
+      - name: Prepare the same Xray version as Orbit
+        shell: bash
+        run: |
+          set -euo pipefail
+          core="$RUNNER_TEMP/orbit-diagnostic-core"
+          mkdir -p "$core"
+          curl --fail --silent --show-error --location --max-time 60 \
+            'https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip' -o "$core/xray.zip"
+          echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  $core/xray.zip" | sha256sum -c -
+          unzip -q "$core/xray.zip" -d "$core"
+          previous="$RUNNER_TEMP/orbit-diagnostic-previous"
+          mkdir -p "$previous"
+          if curl --fail --silent --show-error --location --max-time 40 \
+            'https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-linux-64.zip' -o "$previous/xray.zip" && \
+            echo "e4bd9119f50ae7c41658b1abd0679ae06f98bd864a2907ff33f2f2cf7081b214  $previous/xray.zip" | sha256sum -c -; then
+            unzip -q "$previous/xray.zip" -d "$previous"
+          else
+            echo '::notice::Comparison core not available; continuing with the Orbit core only.'
+          fi
+          go test -c -o "$RUNNER_TEMP/orbit-profile-check" .
+      - name: Compare direct and proxied HTTPS and report only known core errors
+        shell: bash
+        env:
+          ORBIT_LIVE_CORE: ${{ runner.temp }}/orbit-diagnostic-core/xray
+          ORBIT_DIAG_PREVIOUS_CORE: ${{ runner.temp }}/orbit-diagnostic-previous/xray
+          ORBIT_LIVE_PROFILE_1: ${{ secrets.ORBIT_DIAG_AVTO }}
+          ORBIT_LIVE_PROFILE_2: ${{ secrets.ORBIT_DIAG_DE_LTE }}
+          ORBIT_LIVE_PROFILE_3: ${{ secrets.ORBIT_DIAG_NL_LTE }}
+        run: |
+          set -euo pipefail
+          [[ -x "$ORBIT_DIAG_PREVIOUS_CORE" ]] || unset ORBIT_DIAG_PREVIOUS_CORE
+          result=0
+          output=$(mktemp "$RUNNER_TEMP/profile-diagnostic.XXXXXX")
+          trap 'rm -f "$output"' EXIT
+          "$RUNNER_TEMP/orbit-profile-check" -test.v -test.timeout=3m -test.run '^TestPrivateProfileConnectivity$' >"$output" 2>&1 || result=$?
+          for profile in 1 2 3; do
+            lines=$(sed -n "s/^ORBIT_DIAG_RESULT profile $profile: //p" "$output")
+            if [[ -z "$lines" ]]; then
+              echo "::error::No safe diagnostic result for profile $profile."
+              continue
+            fi
+            {
+              printf '### Profile %s\n\n' "$profile"
+              printf '```text\n%s\n```\n\n' "$lines"
+            } >>"$GITHUB_STEP_SUMMARY"
+            escaped=${lines//%/%25}
+            escaped=${escaped//$'\n'/%0A}
+            printf '::notice title=Profile %s::Profile %s%%0A%s\n' "$profile" "$profile" "$escaped"
+          done
+          exit "$result"

@@ -1,0 +1,10 @@
+/dist/
+*.exe
+/client/.dart_tool/
+/client/build/
+/client/.flutter-plugins-dependencies
+/client/.idea/
+/client/client.iml
+/client/windows/flutter/generated_plugin_registrant.cc
+/client/windows/flutter/generated_plugin_registrant.h
+/client/windows/flutter/generated_plugins.cmake

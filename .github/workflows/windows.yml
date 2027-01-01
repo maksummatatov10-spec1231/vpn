@@ -1,0 +1,179 @@
+name: Flutter Windows
+on:
+  push:
+    paths:
+      - 'client/**'
+      - '*.go'
+      - 'testdata/**'
+      - 'go.mod'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.4'
+          cache: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.38.9'
+          channel: stable
+          cache: true
+      - run: go test ./...
+      - name: Resolve Dart packages
+        working-directory: client
+        run: flutter pub get
+      - name: Check Flutter sources and widgets
+        working-directory: client
+        shell: pwsh
+        run: |
+          function Run-Flutter([string[]] $arguments) {
+            $lines = & flutter @arguments 2>&1 | ForEach-Object { "$_" }
+            $result = $LASTEXITCODE
+            $lines | Write-Host
+            if ($result -ne 0) {
+              $last = ($lines | Select-Object -Last 55) -join "`n"
+              $last = $last.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Host "::error::$last"
+              exit $result
+            }
+          }
+          Run-Flutter @('analyze')
+          $env:ORBIT_CAPTURE = '1'
+          $sdk = Split-Path (Split-Path (Get-Command flutter).Source)
+          $env:ORBIT_MATERIAL_ICONS = Join-Path $sdk 'bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf'
+          if (!(Test-Path $env:ORBIT_MATERIAL_ICONS)) { throw 'Flutter Material Icons font is missing' }
+          Run-Flutter @('test', '--reporter', 'expanded')
+      - name: Upload screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrbitVPN-Visuals
+          path: client/build/visuals/*.png
+          if-no-files-found: error
+      - name: Publish compact desktop render
+        shell: pwsh
+        run: |
+          $pic = Get-Item client/build/visuals/orbit-desktop.jpg
+          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($pic.FullName))
+          for ($i=0; $i -lt $b64.Length; $i+=3600) {
+            $chunk = $b64.Substring($i,[Math]::Min(3600,$b64.Length-$i))
+            Write-Host "::notice title=Render preview::$($pic.BaseName):$i`:$chunk"
+          }
+      - name: Publish compact phone render
+        shell: pwsh
+        run: |
+          $pic = Get-Item client/build/visuals/orbit-phone.jpg
+          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($pic.FullName))
+          for ($i=0; $i -lt $b64.Length; $i+=3600) {
+            $chunk = $b64.Substring($i,[Math]::Min(3600,$b64.Length-$i))
+            Write-Host "::notice title=Render preview::$($pic.BaseName):$i`:$chunk"
+          }
+
+      - name: Compile Flutter Windows release
+        working-directory: client
+        run: flutter build windows --release
+      - name: Bundle Windows application and official Xray
+        id: bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $release = 'client/build/windows/x64/runner/Release'
+          if (!(Test-Path "$release/orbit_vpn.exe")) { throw 'Flutter runner executable is missing' }
+          & go build -trimpath '-ldflags=-H=windowsgui' -o "$release/orbit-helper.exe" .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archive = "$env:RUNNER_TEMP/xray.zip"
+          try {
+            Invoke-WebRequest 'https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-windows-64.zip' -OutFile $archive
+            if ((Get-FileHash $archive).Hash.ToLower() -ne '1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d') { throw 'Xray checksum mismatch' }
+            Expand-Archive $archive "$release/xray" -Force
+            $core = (Resolve-Path "$release/xray/xray.exe").Path
+            $ver = & $core version 2>&1
+            if ($LASTEXITCODE -ne 0 -or !($ver -match '26.11.9')) { throw "Unexpected Xray executable: $ver" }
+            "core=$core" >> $env:GITHUB_OUTPUT
+          } catch {
+            if (Test-Path "$release/xray") { Remove-Item -Recurse -Force "$release/xray" }
+            $msg = $_.Exception.Message.Replace("`r",'').Replace("`n",' ')
+            Write-Host "::warning::Xray was not bundled: $msg. Use the in-app Xray installer."
+          }
+          Compress-Archive -Path "$release/*" -DestinationPath 'OrbitVPN-Windows-x64.zip' -Force
+      - name: Check ping against the packaged Windows helper
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $config = [System.Diagnostics.ProcessStartInfo]::new()
+          $config.FileName = (Resolve-Path 'client/build/windows/x64/runner/Release/orbit-helper.exe').Path
+          $config.UseShellExecute = $false
+          $config.RedirectStandardInput = $true
+          $config.RedirectStandardOutput = $true
+          $config.Environment['APPDATA'] = "$env:RUNNER_TEMP/orbit-ping-test"
+          $helper = [System.Diagnostics.Process]::Start($config)
+          $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,0)
+          try {
+            $line = $helper.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(8)).GetAwaiter().GetResult()
+            if (!$line) { throw 'No packaged helper handshake' }
+            $hello = $line | ConvertFrom-Json
+            $listener.Start()
+            $port = $listener.LocalEndpoint.Port
+            $args = @{
+              Uri="$($hello.url)/api/ping"; Method='Post'; ContentType='application/json'
+              Headers=@{'X-Orbit-Token'=$hello.token}; TimeoutSec=15; NoProxy=$true
+              Body=(@{host='127.0.0.1';port=$port;method='tcp';attempts=3} | ConvertTo-Json -Compress)
+            }
+            $report = Invoke-RestMethod @args
+            if ($report.samples.Count -ne 3 -or @($report.samples | Where-Object { $_ -gt 0 }).Count -ne 3 -or $report.elapsed -lt 1) {
+              throw "Bad packaged helper ping result: $($report | ConvertTo-Json -Compress)"
+            }
+            $listener.Stop()
+            $refused = Invoke-RestMethod @args
+            if ($refused.samples.Count -ne 3 -or @($refused.samples | Where-Object { $null -ne $_ }).Count -ne 0 -or !$refused.reason) {
+              throw "Missing closed-port diagnosis: $($refused | ConvertTo-Json -Compress)"
+            }
+          } finally {
+            $listener.Stop()
+            $helper.StandardInput.Close()
+            if (!$helper.WaitForExit(4000)) { $helper.Kill($true) }
+            $helper.Dispose()
+          }
+      - name: Start and restart with a large saved catalog via the actual Dart bridge
+        working-directory: client
+        shell: pwsh
+        run: |
+          $env:APPDATA = Join-Path $env:RUNNER_TEMP ('orbit-boot-' + [guid]::NewGuid())
+          $env:ORBIT_BOOT_TEST = '1'
+          $helper = (Resolve-Path 'build/windows/x64/runner/Release/orbit-helper.exe').Path
+          $lines = & dart tool/check_windows_boot.dart $helper 2>&1 | ForEach-Object { "$_" }
+          $result = $LASTEXITCODE
+          $lines | Write-Host
+          if ($result -ne 0) {
+            $err = ($lines -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error::$err"
+            exit $result
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OrbitVPN-Windows-x64
+          path: OrbitVPN-Windows-x64.zip
+          if-no-files-found: error
+      - name: Test GET and HEAD over a real Xray HTTPS relay
+        if: steps.bundle.outputs.core != ''
+        shell: pwsh
+        env:
+          ORBIT_TEST_XRAY: ${{ steps.bundle.outputs.core }}
+        run: |
+          $lines = & go test -run '^(TestXrayLoopback|TestBalancedProfileRouting|TestLoopbackFailoverImport)$' -v . 2>&1 | ForEach-Object { "$_" }
+          $result = $LASTEXITCODE
+          $lines | Write-Host
+          if ($result -ne 0) {
+            $err = ($lines -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Host "::error::$err"
+            exit $result
+          }
