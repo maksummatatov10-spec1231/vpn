@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -42,6 +44,9 @@ var coreErrorCategories = []struct{ text, category string }{
 	{"failed to dial websocket", "WebSocket transport failed"},
 	{"failed to find an available destination", "no usable upstream destination"},
 	{"failed to read response header", "upstream returned no VLESS response"},
+	{"failed to process outbound traffic", "core reported an outbound error"},
+	{"tunneling request to", "core started a VLESS request"},
+	{"request to method [connect]", "core received HTTP CONNECT"},
 }
 
 func (d *liveCoreDiagnostics) scan(line string) {
@@ -127,6 +132,10 @@ func TestPrivateProfileConnectivity(t *testing.T) {
 			}
 		}
 	}
+	// A public-target control through Xray's user-independent direct outbound.
+	control := Profile{Config: obj{"outbounds": []any{obj{"protocol": "freedom"}}}}
+	checkPrivateHTTPS(t, 1, binary, control, false, "control (Xray HTTP proxy, direct outbound)", false)
+	previous := os.Getenv("ORBIT_DIAG_PREVIOUS_CORE")
 	for i, raw := range configs {
 		id := i + 1
 		t.Run(strconv.Itoa(id), func(t *testing.T) {
@@ -168,7 +177,9 @@ func TestPrivateProfileConnectivity(t *testing.T) {
 				diagnosticResult(id, "no HTTPS response with profile routing enabled")
 				t.Fail()
 			}
-			checkPrivateHTTPS(t, id, binary, p, false, "first node only (Orbit ping)", true)
+			if !checkPrivateHTTPS(t, id, binary, p, false, "first node only (Orbit ping)", true) && previous != "" {
+				checkPrivateHTTPS(t, id, previous, p, false, "first node with Xray 26.10.31", false)
+			}
 			node := 0
 			for _, raw := range array(p.Config["outbounds"]) {
 				if auxiliaryProtocol(str(object(raw)["protocol"])) {
@@ -212,12 +223,29 @@ func checkPrivateHTTPS(t *testing.T, id int, binary string, profile Profile, rou
 	}
 	for _, method := range methods {
 		for i, target := range []string{defaultProbeURL, backupProbeURL, "https://github.com/robots.txt"} {
-			ms, detail := httpSample(ctx, client, method, target)
+			var dialed, siteTLS atomic.Bool
+			trace := &httptrace.ClientTrace{
+				ConnectDone: func(_, _ string, err error) {
+					if err == nil {
+						dialed.Store(true)
+					}
+				},
+				TLSHandshakeStart: func() { siteTLS.Store(true) },
+			}
+			ms, detail := httpSample(httptrace.WithClientTrace(ctx, trace), client, method, target)
 			if ms != nil {
 				diagnosticResult(id, "%s: %s target %d: %d ms", label, method, i+1, *ms)
 				passed = true
 			} else {
 				// httpSample also returns only a fixed category or status code.
+				switch {
+				case siteTLS.Load():
+					detail += "; after CONNECT, site TLS started"
+				case dialed.Load():
+					detail += "; local socket reached, CONNECT not completed"
+				default:
+					detail += "; no local socket connection"
+				}
 				diagnosticResult(id, "%s: %s target %d: %s", label, method, i+1, detail)
 			}
 		}
