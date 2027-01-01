@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - '.github/workflows/profile-connectivity.yml'
+      - 'profile_connectivity_test.go'
 
 permissions:
   contents: read

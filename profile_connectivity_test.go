@@ -251,6 +251,32 @@ func originalProfileListener(raw string, p Profile, proto string) func(int) obj 
 	return nil
 }
 
+// A plain public HTTP request is a diagnostic, not a ping success. It
+// distinguishes failure to relay any HTTP response from failure specific to
+// TLS on the destination leg. Use CONNECT even for this control: sending an
+// absolute URI to the local HTTP proxy could produce its own HTTP error.
+func plainHTTPThroughCore(ctx context.Context, proxyPort int, scheme string) string {
+	// SOCKS receives the original domain name; there is no local DNS lookup
+	// for the target and no direct retry outside the selected outbound.
+	if scheme != "socks5h" {
+		return ""
+	}
+	proxy := &url.URL{Scheme: scheme, Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(proxyPort))}
+	transport := &http.Transport{Proxy: http.ProxyURL(proxy), DisableKeepAlives: true}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://example.com/", nil)
+	if err != nil {
+		return "request not created"
+	}
+	reply, err := client.Do(req)
+	if err != nil {
+		return "no HTTP response"
+	}
+	defer reply.Body.Close()
+	return fmt.Sprintf("HTTP %d received", reply.StatusCode)
+}
+
 func checkPrivateHTTPS(t *testing.T, id int, binary string, profile Profile, routing bool, label string, includeGet bool) bool {
 	t.Helper()
 	return checkPrivateCore(t, id, binary, label, "http", includeGet, func(port int) obj {
@@ -274,6 +300,9 @@ func checkPrivateCore(t *testing.T, id int, binary, label, scheme string, includ
 	transport := &http.Transport{Proxy: http.ProxyURL(proxy), DisableKeepAlives: true, TLSHandshakeTimeout: 4 * time.Second}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if scheme == "socks5h" {
+		diagnosticResult(id, "%s: plain GET control: %s", label, plainHTTPThroughCore(ctx, port, scheme))
+	}
 	var passed bool
 	methods := []string{http.MethodHead}
 	if includeGet {
