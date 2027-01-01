@@ -172,6 +172,8 @@ func httpSample(ctx context.Context, c *http.Client, method, target string) (*in
 			return nil, "Proxy: не прошла проверка TLS-сертификата тестового сайта"
 		case errors.As(e, &ne) && ne.Timeout():
 			return nil, "Proxy: тайм-аут HTTPS"
+		case errors.Is(e, io.EOF), errors.Is(e, io.ErrUnexpectedEOF), errors.Is(e, io.ErrClosedPipe):
+			return nil, "Proxy: соединение закрыто до ответа HTTPS"
 		}
 		return nil, "Proxy: Xray не получил ответ по HTTPS"
 	}

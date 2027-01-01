@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -83,5 +85,19 @@ func TestHTTPSLatencyAndStatus(t *testing.T) {
 	}
 	if ms, reason := httpSample(t.Context(), origin.Client(), "GET", origin.URL+"/blocked"); ms != nil || !strings.Contains(reason, "403") {
 		t.Fatalf("403: %v %s", ms, reason)
+	}
+}
+
+type probeRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f probeRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestHTTPSProbeReportsClosedStreamWithoutRawError(t *testing.T) {
+	c := &http.Client{Transport: probeRoundTrip(func(*http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("private marker: %w", io.ErrUnexpectedEOF)
+	})}
+	ms, reason := httpSample(t.Context(), c, http.MethodHead, "https://example.test/")
+	if ms != nil || reason != "Proxy: соединение закрыто до ответа HTTPS" {
+		t.Fatalf("unexpected classification: %q", reason)
 	}
 }

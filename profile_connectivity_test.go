@@ -45,6 +45,7 @@ var coreErrorCategories = []struct{ text, category string }{
 	{"failed to dial websocket", "WebSocket transport failed"},
 	{"failed to find an available destination", "no usable upstream destination"},
 	{"failed to read response header", "upstream returned no VLESS response"},
+	{"failed to decode response header", "upstream VLESS response header was not decoded"},
 	{"failed to process outbound traffic", "core reported an outbound error"},
 	{"tunneling request to", "core started a VLESS request"},
 	{"request to method [connect]", "core received HTTP CONNECT"},
