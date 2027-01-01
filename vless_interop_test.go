@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -45,7 +46,8 @@ func TestVLESSWebSocketHTTPSInterop(t *testing.T) {
 	stream := func(tls obj) obj {
 		return obj{"security": "tls", "network": "ws", "tlsSettings": tls, "wsSettings": obj{"path": "/fixture-ws"}}
 	}
-	relay, relayDone, relayPort, err := launchCoreConfig(ctx, binary, "proxy", nil, func(port int) obj {
+	var relayLog bytes.Buffer
+	relay, relayDone, relayPort, err := launchCoreConfig(ctx, binary, "proxy", &relayLog, func(port int) obj {
 		return obj{
 			"log": obj{"loglevel": "none"},
 			"inbounds": []any{obj{"listen": "127.0.0.1", "port": port, "protocol": "vless",
@@ -57,9 +59,14 @@ func TestVLESSWebSocketHTTPSInterop(t *testing.T) {
 		}
 	})
 	if err != nil {
-		t.Fatal("local VLESS relay did not start")
+		t.Fatalf("local VLESS relay did not start: %s\n%s", err, relayLog.String())
 	}
-	defer stopCore(relay, relayDone, "proxy")
+	defer func() {
+		stopCore(relay, relayDone, "proxy")
+		if t.Failed() {
+			t.Logf("Synthetic relay log: %s", relayLog.String())
+		}
+	}()
 
 	for _, tc := range []struct {
 		name, identity string
@@ -77,11 +84,17 @@ func TestVLESSWebSocketHTTPSInterop(t *testing.T) {
 			if err != nil {
 				t.Fatal("Orbit did not import the standard VLESS profile")
 			}
-			cmd, done, port, err := launchCore(ctx, binary, profile, false, "proxy")
+			var clientLog bytes.Buffer
+			cmd, done, port, err := launchCoreWithDiagnostics(ctx, binary, profile, false, "proxy", &clientLog)
 			if err != nil {
-				t.Fatal("Orbit did not launch the VLESS profile")
+				t.Fatalf("Orbit did not launch the synthetic VLESS profile: %s\n%s", err, clientLog.String())
 			}
-			defer stopCore(cmd, done, "proxy")
+			defer func() {
+				stopCore(cmd, done, "proxy")
+				if t.Failed() {
+					t.Logf("Synthetic client log: %s", clientLog.String())
+				}
+			}()
 			transport := origin.Client().Transport.(*http.Transport).Clone()
 			transport.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(port))})
 			defer transport.CloseIdleConnections()

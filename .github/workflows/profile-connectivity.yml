@@ -45,7 +45,14 @@ jobs:
       - name: Verify authenticated local VLESS and WebSocket TLS interoperability
         env:
           ORBIT_INTEROP_CORE: ${{ runner.temp }}/orbit-diagnostic-core/xray
-        run: '"$RUNNER_TEMP/orbit-profile-check" -test.v -test.timeout=40s -test.run "^TestVLESSWebSocketHTTPSInterop$"'
+        run: |
+          result=0
+          output=$("$RUNNER_TEMP/orbit-profile-check" -test.v -test.timeout=40s -test.run '^TestVLESSWebSocketHTTPSInterop$' 2>&1) || result=$?
+          printf '%s\n' "$output"
+          summary=${output//%/%25}
+          summary=${summary//$'\n'/%0A}
+          printf '::notice title=Local VLESS fixture::%s\n' "$summary"
+          exit "$result"
       - name: Compare original and Orbit listeners with live HTTPS
         if: ${{ !cancelled() }}
         shell: bash
