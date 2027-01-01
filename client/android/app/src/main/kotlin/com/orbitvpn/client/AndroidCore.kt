@@ -372,6 +372,7 @@ internal object AndroidCore {
         }
         return JSONObject().put("method",method).put("samples",samples)
             .put("elapsed",SystemClock.elapsedRealtime()-started).put("reason",reason)
+            .apply { if(routed) put("scope","profile") }
     }
 
     private val subscriptions=OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
