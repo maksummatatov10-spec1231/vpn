@@ -195,7 +195,8 @@ func TestPrivateProfileConnectivity(t *testing.T) {
 				t.Fail()
 			}
 			if !checkPrivateHTTPS(t, id, binary, p, false, "first node only", true) && previous != "" {
-				checkPrivateHTTPS(t, id, previous, p, false, "first node with Xray 26.10.31", false)
+				checkPrivateHTTPS(t, id, previous, p, true, "full routing with Happ 4.8.0 core", true)
+				checkPrivateHTTPS(t, id, previous, p, false, "first node with Happ 4.8.0 core", false)
 			}
 			node := 0
 			for _, raw := range array(p.Config["outbounds"]) {

@@ -34,8 +34,8 @@ jobs:
           previous="$RUNNER_TEMP/orbit-diagnostic-previous"
           mkdir -p "$previous"
           if curl --fail --silent --show-error --location --max-time 40 \
-            'https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-linux-64.zip' -o "$previous/xray.zip" && \
-            echo "e4bd9119f50ae7c41658b1abd0679ae06f98bd864a2907ff33f2f2cf7081b214  $previous/xray.zip" | sha256sum -c -; then
+            'https://github.com/XTLS/Xray-core/releases/download/v26.9.9/Xray-linux-64.zip' -o "$previous/xray.zip" && \
+            echo "1eb9175d0f0a8f8149c9230a7fc5ae66ce332ed20a53155ce61fe62e3f58b7df  $previous/xray.zip" | sha256sum -c -; then
             unzip -q "$previous/xray.zip" -d "$previous"
           else
             echo '::notice::Comparison core not available; continuing with the Orbit core only.'
