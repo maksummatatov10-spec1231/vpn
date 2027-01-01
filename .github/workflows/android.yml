@@ -16,6 +16,10 @@ on:
         description: Verify the three configured private profiles on the Android emulator
         type: boolean
         default: false
+      comparison_core:
+        description: Use the official libXray build matching Happ 4.13.0 in live tests only
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -38,12 +42,23 @@ jobs:
           cache: true
       - name: Install checksum-verified Android Xray and geo data
         shell: bash
+        env:
+          ORBIT_REFERENCE_CORE: ${{ inputs.live_profiles && inputs.comparison_core && '1' || '' }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/orbit-android" client/android/app/libs client/android/app/src/main/assets/xray
           temp="$RUNNER_TEMP/orbit-android"
-          curl -fL --retry 3 'https://github.com/XTLS/libXray/releases/download/v26.11.9/libxray-android.zip' -o "$temp/lib.zip"
-          echo "1b1aa12124a7112af983a6cea74c77f27aadc6b650acf3c5a57019619ba9fa48  $temp/lib.zip" | sha256sum -c -
+          version=v26.11.9
+          digest=1b1aa12124a7112af983a6cea74c77f27aadc6b650acf3c5a57019619ba9fa48
+          if [[ "$ORBIT_REFERENCE_CORE" == 1 ]]; then
+            # Same Xray-core revision identified in the Happ 4.13.0 APK;
+            # this is the public libXray wrapper, not Happ's wrapper.
+            version=v26.10.31
+            digest=fb99f04acf379cc2957c1e1d0ce2b3c0005d3f49974a44c09a11242a0562c1ca
+          fi
+          echo "::notice::Android libXray $version"
+          curl -fL --retry 3 "https://github.com/XTLS/libXray/releases/download/$version/libxray-android.zip" -o "$temp/lib.zip"
+          echo "$digest  $temp/lib.zip" | sha256sum -c -
           unzip -q "$temp/lib.zip" -d "$temp/aar"
           find "$temp/aar" -iname '*.aar' -exec cp {} client/android/app/libs/libXray.aar \;
           test -f client/android/app/libs/libXray.aar
