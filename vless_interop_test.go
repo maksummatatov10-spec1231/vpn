@@ -54,8 +54,15 @@ func TestVLESSWebSocketHTTPSInterop(t *testing.T) {
 				"settings":       obj{"decryption": "none", "clients": []any{obj{"id": fixtureID}}},
 				"streamSettings": stream(obj{"certificates": []any{obj{"certificate": []string{certificate}, "key": []string{key}}}}),
 			}},
-			"outbounds": []any{obj{"protocol": "blackhole"}, obj{"protocol": "freedom", "tag": "fixture-only"}},
-			"routing":   obj{"rules": []any{obj{"type": "field", "ip": []string{"127.0.0.1/32"}, "port": strconv.Itoa(originPort), "outboundTag": "fixture-only"}}},
+			// Freedom denies private targets by default on a VLESS inbound.
+			// This disposable server allows exactly the test origin and port.
+			"outbounds": []any{obj{"protocol": "blackhole"}, obj{"protocol": "freedom", "tag": "fixture-only", "settings": obj{
+				"finalRules": []any{
+					obj{"action": "allow", "network": "tcp", "ip": []string{"127.0.0.1/32"}, "port": strconv.Itoa(originPort)},
+					obj{"action": "block"},
+				},
+			}}},
+			"routing": obj{"rules": []any{obj{"type": "field", "network": "tcp", "ip": []string{"127.0.0.1/32"}, "port": strconv.Itoa(originPort), "outboundTag": "fixture-only"}}},
 		}
 	})
 	if err != nil {
