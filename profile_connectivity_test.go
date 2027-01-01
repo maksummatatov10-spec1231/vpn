@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -17,6 +18,81 @@ import (
 // arguments limited to our labels, numeric results, and fixed probe states.
 func diagnosticResult(profile int, format string, args ...any) {
 	fmt.Printf("ORBIT_DIAG_RESULT profile %d: %s\n", profile, fmt.Sprintf(format, args...))
+}
+
+// Keep only fixed error categories. Never retain more than one unfinished line
+// from Xray, and do not include the line itself in any report.
+type liveCoreDiagnostics struct {
+	mu         sync.Mutex
+	partial    string
+	categories map[string]bool
+}
+
+var coreErrorCategories = []struct{ text, category string }{
+	{"websocket: bad handshake", "WebSocket upgrade rejected"},
+	{"reality: processed invalid connection", "REALITY authentication failed"},
+	{"x509:", "upstream certificate validation failed"},
+	{"tls: handshake failure", "upstream TLS handshake failed"},
+	{"certificate verification", "upstream certificate validation failed"},
+	{"no such host", "upstream DNS lookup failed"},
+	{"connection refused", "upstream connection refused"},
+	{"connection reset by peer", "upstream reset the connection"},
+	{"i/o timeout", "upstream I/O timeout"},
+	{"failed to dial grpc", "gRPC transport failed"},
+	{"failed to dial websocket", "WebSocket transport failed"},
+	{"failed to find an available destination", "no usable upstream destination"},
+	{"failed to read response header", "upstream returned no VLESS response"},
+}
+
+func (d *liveCoreDiagnostics) scan(line string) {
+	line = strings.ToLower(line)
+	for _, e := range coreErrorCategories {
+		if strings.Contains(line, e.text) {
+			d.categories[e.category] = true
+		}
+	}
+}
+
+func (d *liveCoreDiagnostics) Write(b []byte) (int, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	text := string(b)
+	for {
+		line, rest, ok := strings.Cut(text, "\n")
+		if !ok {
+			break
+		}
+		d.scan(d.partial + line)
+		d.partial = ""
+		text = rest
+	}
+	d.partial += text
+	if len(d.partial) > 2048 {
+		d.scan(d.partial)
+		d.partial = d.partial[len(d.partial)-128:]
+	}
+	return len(b), nil
+}
+
+func (d *liveCoreDiagnostics) report(id int, label string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.scan(d.partial)
+	for _, e := range coreErrorCategories {
+		if d.categories[e.category] {
+			diagnosticResult(id, "%s, core: %s", label, e.category)
+			delete(d.categories, e.category)
+		}
+	}
+}
+
+func TestLiveCoreDiagnosticClassifiesSplitLines(t *testing.T) {
+	d := &liveCoreDiagnostics{categories: make(map[string]bool)}
+	_, _ = d.Write([]byte("hidden.invalid websocket: bad hand"))
+	_, _ = d.Write([]byte("shake\nanything not recognized\n"))
+	if len(d.categories) != 1 || !d.categories["WebSocket upgrade rejected"] || d.partial != "" {
+		t.Fatal("expected a fixed category without retaining completed messages")
+	}
 }
 
 // Opt-in diagnostic for GitHub Actions. Never print raw errors from the core,
@@ -32,6 +108,23 @@ func TestPrivateProfileConnectivity(t *testing.T) {
 		configs[i] = os.Getenv(key)
 		if err := os.Unsetenv(key); err != nil {
 			t.Fatal("could not clear profile from child process environment")
+		}
+	}
+	if configs == [3]string{} {
+		for i := range configs {
+			diagnosticResult(i+1, "secret missing; no network check performed")
+		}
+		t.FailNow()
+	}
+	client := &http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	for i, target := range []string{defaultProbeURL, backupProbeURL, "https://github.com/robots.txt"} {
+		ms, why := httpSample(t.Context(), client, "HEAD", target)
+		for j := range configs {
+			if ms != nil {
+				diagnosticResult(j+1, "runner direct target %d: %d ms", i+1, *ms)
+			} else {
+				diagnosticResult(j+1, "runner direct target %d: %s", i+1, why)
+			}
 		}
 	}
 	for i, raw := range configs {
@@ -100,7 +193,9 @@ func checkPrivateHTTPS(t *testing.T, id int, binary string, profile Profile, rou
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	cmd, done, port, err := launchCore(ctx, binary, profile, routing, "proxy")
+	diagnostics := &liveCoreDiagnostics{categories: make(map[string]bool)}
+	defer diagnostics.report(id, label)
+	cmd, done, port, err := launchCoreWithDiagnostics(ctx, binary, profile, routing, "proxy", diagnostics)
 	if err != nil {
 		diagnosticResult(id, "%s: Xray startup failed", label)
 		return false
@@ -116,7 +211,7 @@ func checkPrivateHTTPS(t *testing.T, id int, binary string, profile Profile, rou
 		methods = append(methods, http.MethodGet)
 	}
 	for _, method := range methods {
-		for i, target := range []string{defaultProbeURL, backupProbeURL} {
+		for i, target := range []string{defaultProbeURL, backupProbeURL, "https://github.com/robots.txt"} {
 			ms, detail := httpSample(ctx, client, method, target)
 			if ms != nil {
 				diagnosticResult(id, "%s: %s target %d: %d ms", label, method, i+1, *ms)

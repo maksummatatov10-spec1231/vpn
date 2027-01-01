@@ -31,7 +31,7 @@ jobs:
           echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  $core/xray.zip" | sha256sum -c -
           unzip -q "$core/xray.zip" -d "$core"
           go test -c -o "$RUNNER_TEMP/orbit-profile-check" .
-      - name: Check three profiles without printing configuration or endpoints
+      - name: Compare direct and proxied HTTPS and report only known core errors
         shell: bash
         env:
           ORBIT_LIVE_CORE: ${{ runner.temp }}/orbit-diagnostic-core/xray

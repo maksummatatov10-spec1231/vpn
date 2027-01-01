@@ -285,18 +285,28 @@ func rebindImportedRules(config obj, tags []any, capture []string) {
 }
 
 func launchCore(ctx context.Context, binary string, p Profile, routing bool, mode string) (*exec.Cmd, chan error, int, error) {
+	return launchCoreWithDiagnostics(ctx, binary, p, routing, mode, nil)
+}
+
+// The optional diagnostic sink must classify errors without publishing raw core logs.
+func launchCoreWithDiagnostics(ctx context.Context, binary string, p Profile, routing bool, mode string, diagnostics io.Writer) (*exec.Cmd, chan error, int, error) {
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, nil, 0, err
 	}
 	port := l.Addr().(*net.TCPAddr).Port
 	l.Close()
-	b, err := json.Marshal(configForMode(p, port, routing, mode))
+	config := configForMode(p, port, routing, mode)
+	if diagnostics != nil {
+		config["log"] = obj{"loglevel": "info", "access": "none"}
+	}
+	b, err := json.Marshal(config)
 	if err != nil {
 		return nil, nil, 0, err
 	}
 	cmd := exec.Command(binary, "run", "-c", "stdin:")
 	cmd.Stdin = bytes.NewReader(b)
+	cmd.Stdout, cmd.Stderr = diagnostics, diagnostics
 	cmd.Dir = filepath.Dir(binary)
 	cmd.Env = append(os.Environ(), "XRAY_LOCATION_ASSET="+cmd.Dir)
 	prepareChild(cmd)
