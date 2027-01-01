@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/profile-connectivity.yml'
       - 'profile_connectivity_test.go'
+      - 'vless_interop_test.go'
 
 permissions:
   contents: read
@@ -41,7 +42,12 @@ jobs:
             echo '::notice::Comparison core not available; continuing with the Orbit core only.'
           fi
           go test -c -o "$RUNNER_TEMP/orbit-profile-check" .
+      - name: Verify authenticated local VLESS and WebSocket TLS interoperability
+        env:
+          ORBIT_INTEROP_CORE: ${{ runner.temp }}/orbit-diagnostic-core/xray
+        run: '"$RUNNER_TEMP/orbit-profile-check" -test.v -test.timeout=40s -test.run "^TestVLESSWebSocketHTTPSInterop$"'
       - name: Compare original and Orbit listeners with live HTTPS
+        if: ${{ !cancelled() }}
         shell: bash
         env:
           ORBIT_LIVE_CORE: ${{ runner.temp }}/orbit-diagnostic-core/xray
