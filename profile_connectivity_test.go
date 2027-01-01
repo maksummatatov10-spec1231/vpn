@@ -37,6 +37,7 @@ func TestPrivateProfileConnectivity(t *testing.T) {
 	for i, raw := range configs {
 		id := i + 1
 		t.Run(strconv.Itoa(id), func(t *testing.T) {
+			t.Parallel()
 			if raw == "" {
 				diagnosticResult(id, "secret missing; no network check performed")
 				t.FailNow()
@@ -70,21 +71,33 @@ func TestPrivateProfileConnectivity(t *testing.T) {
 					diagnosticResult(id, "node %d TCP: %s", count, detail)
 				}
 			}
-			if !checkPrivateHTTPS(t, id, binary, p, true) {
+			if !checkPrivateHTTPS(t, id, binary, p, true, "full routing (can choose direct or balanced routes)", true) {
 				diagnosticResult(id, "no HTTPS response with profile routing enabled")
 				t.Fail()
 			}
-			checkPrivateHTTPS(t, id, binary, p, false)
+			checkPrivateHTTPS(t, id, binary, p, false, "first node only (Orbit ping)", true)
+			node := 0
+			for _, raw := range array(p.Config["outbounds"]) {
+				if auxiliaryProtocol(str(object(raw)["protocol"])) {
+					continue
+				}
+				node++
+				if node < 2 || node > 3 {
+					continue
+				}
+				single, err := fromConfig(obj{"outbounds": []any{raw}})
+				if err != nil {
+					diagnosticResult(id, "node %d HTTPS: config rejected", node)
+					continue
+				}
+				checkPrivateHTTPS(t, id, binary, single, false, fmt.Sprintf("node %d only", node), false)
+			}
 		})
 	}
 }
 
-func checkPrivateHTTPS(t *testing.T, id int, binary string, profile Profile, routing bool) bool {
+func checkPrivateHTTPS(t *testing.T, id int, binary string, profile Profile, routing bool, label string, includeGet bool) bool {
 	t.Helper()
-	label := "first node only (Orbit ping)"
-	if routing {
-		label = "full routing (can choose direct or balanced routes)"
-	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cmd, done, port, err := launchCore(ctx, binary, profile, routing, "proxy")
@@ -98,7 +111,11 @@ func checkPrivateHTTPS(t *testing.T, id int, binary string, profile Profile, rou
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var passed bool
-	for _, method := range []string{http.MethodHead, http.MethodGet} {
+	methods := []string{http.MethodHead}
+	if includeGet {
+		methods = append(methods, http.MethodGet)
+	}
+	for _, method := range methods {
 		for i, target := range []string{defaultProbeURL, backupProbeURL} {
 			ms, detail := httpSample(ctx, client, method, target)
 			if ms != nil {

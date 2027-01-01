@@ -44,11 +44,18 @@ jobs:
           output=$(mktemp "$RUNNER_TEMP/profile-diagnostic.XXXXXX")
           trap 'rm -f "$output"' EXIT
           "$RUNNER_TEMP/orbit-profile-check" -test.v -test.timeout=3m -test.run '^TestPrivateProfileConnectivity$' >"$output" 2>&1 || result=$?
-          sed -n 's/^ORBIT_DIAG_RESULT //p' "$output" | while IFS= read -r line; do
-            printf '%s\n' "$line"
-            printf '::notice title=Profile connectivity::%s\n' "${line//%/%25}"
+          for profile in 1 2 3; do
+            lines=$(sed -n "s/^ORBIT_DIAG_RESULT profile $profile: //p" "$output")
+            if [[ -z "$lines" ]]; then
+              echo "::error::No safe diagnostic result for profile $profile."
+              continue
+            fi
+            {
+              printf '### Profile %s\n\n' "$profile"
+              printf '```text\n%s\n```\n\n' "$lines"
+            } >>"$GITHUB_STEP_SUMMARY"
+            escaped=${lines//%/%25}
+            escaped=${escaped//$'\n'/%0A}
+            printf '::notice title=Profile %s::Profile %s%%0A%s\n' "$profile" "$profile" "$escaped"
           done
-          if ! grep -q '^ORBIT_DIAG_RESULT ' "$output"; then
-            echo '::error::Diagnostic produced no safe result lines.'
-          fi
           exit "$result"
