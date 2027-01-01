@@ -72,51 +72,50 @@ class LiveProfileTest {
     }
 
     @Test fun liveRoutedPingAndSiteThroughAndroidVpn() {
-        val testTunnel=if(InstrumentationRegistry.getArguments().getString("orbit_socks_tun")=="1") SocksTestTunnel else null
+        val args=InstrumentationRegistry.getArguments()
+        val testTunnel=if(args.getString("orbit_socks_tun")=="1") SocksTestTunnel else null
+        val index=args.getString("orbit_profile")?.toIntOrNull()?.takeIf {it in 1..3}
+            ?: error("Pass an explicit live profile number")
         val shell=instrumentation.uiAutomation
         ParcelFileDescriptor.AutoCloseInputStream(shell.executeShellCommand("am start -W -n com.orbitvpn.client/.MainActivity"))
             .use {it.readBytes()}
         val controlPing=open(pingUrl,204)
         val controlPage=open(pageUrl,200,true)
         Log.i("OrbitLiveCheck","ORBIT_ANDROID_CONTROL ping=$controlPing page=$controlPage")
-        var allPassed=true
-        for(index in 1..3) {
-            val file=File(context.filesDir,"live-profile-$index.json")
-            var importStage="rejected"
-            val imported=try {
-                when {
-                    !file.isFile -> {importStage="missing";null}
-                    file.length() !in 1L..(128L*1024) -> {importStage="size";null}
-                    else -> AndroidCore.import(context,JSONObject().put("text",file.readText()))
-                        .getJSONArray("profiles").takeIf {it.length()==1}?.getJSONObject(0)?.getJSONObject("config")
-                }
-            } catch (_:org.json.JSONException) {importStage="invalid";null}
-            catch (_:Exception) {null}
-            finally {file.delete()}
-            if(imported==null) {
-                Log.i("OrbitLiveCheck","ORBIT_ANDROID_PROFILE $index import=$importStage")
-                allPassed=false
-                continue
+        val file=File(context.filesDir,"live-profile-$index.json")
+        var importStage="rejected"
+        val imported=try {
+            when {
+                !file.isFile -> {importStage="missing";null}
+                file.length() !in 1L..(128L*1024) -> {importStage="size";null}
+                else -> AndroidCore.import(context,JSONObject().put("text",file.readText()))
+                    .getJSONArray("profiles").takeIf {it.length()==1}?.getJSONObject(0)?.getJSONObject("config")
             }
-            val ping=probe(imported)
-            var page="not-tested"
-            var tunnel="startup-failed"
-            var tunnelPing="not-tested"
-            try {
-                val request=JSONObject().put("id","ci-live-$index").put("config",imported).put("routing",true)
-                OrbitVpnService.connectForTunTest(context,request,testTunnel).get(15,TimeUnit.SECONDS)
-                tunnel="not-active"
-                if(activeVpn()) {
-                    tunnel="active"
-                    tunnelPing=open(pingUrl,204).let { if(it=="ok") it else open(backupUrl,204) }
-                    page=open(pageUrl,200,true)
-                }
-            } catch (_:Exception) { /* Report fixed stages only. */ }
-            catch (_:LinkageError) { tunnel="adapter-unavailable" }
-            finally {runCatching {OrbitVpnService.disconnect(context).get(15,TimeUnit.SECONDS)}}
-            Log.i("OrbitLiveCheck","ORBIT_ANDROID_PROFILE $index ping=$ping tun=$tunnel tunPing=$tunnelPing page=$page")
-            if(!ping.startsWith("ok-") || tunnelPing!="ok" || page!="ok") allPassed=false
+        } catch (_:org.json.JSONException) {importStage="invalid";null}
+        catch (_:Exception) {null}
+        finally {file.delete()}
+        if(imported==null) {
+            Log.i("OrbitLiveCheck","ORBIT_ANDROID_PROFILE $index import=$importStage")
+            error("Private input did not import")
         }
-        assertTrue("Live Android checks did not pass for all profiles",allPassed)
+        val ping=probe(imported)
+        var page="not-tested"
+        var tunnel="startup-failed"
+        var tunnelPing="not-tested"
+        try {
+            val request=JSONObject().put("id","ci-live-$index").put("config",imported).put("routing",true)
+            OrbitVpnService.connectForTunTest(context,request,testTunnel).get(15,TimeUnit.SECONDS)
+            tunnel="not-active"
+            if(activeVpn()) {
+                tunnel="active"
+                tunnelPing=open(pingUrl,204).let { if(it=="ok") it else open(backupUrl,204) }
+                page=open(pageUrl,200,true)
+            }
+        } catch (_:Exception) { /* Report fixed stages only. */ }
+        catch (_:LinkageError) { tunnel="adapter-unavailable" }
+        val stopped=runCatching {OrbitVpnService.disconnect(context).get(12,TimeUnit.SECONDS)}.isSuccess
+        Log.i("OrbitLiveCheck","ORBIT_ANDROID_PROFILE $index ping=$ping tun=$tunnel tunPing=$tunnelPing page=$page stopped=$stopped")
+        assertTrue("Live Android checks did not pass for this profile",
+            ping.startsWith("ok-") && tunnelPing=="ok" && page=="ok" && stopped)
     }
 }

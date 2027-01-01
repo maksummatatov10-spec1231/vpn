@@ -45,21 +45,26 @@ for i in 1 2 3; do
 done
 # Never print unfiltered instrumentation output. Read only the fixed stage
 # markers from the tagged test logger.
-adb logcat -c
-status=0
-timeout 300 adb shell am instrument -w -r -e class com.orbitvpn.client.LiveProfileTest -e orbit_socks_tun "${ORBIT_SOCKS_TUN:-0}" \
-  "$app.test/androidx.test.runner.AndroidJUnitRunner" >"$log" 2>&1 || status=$?
 marker='(ok(-[0-9]+ms)?|http-[0-9]+|unexpected-body|dns|tls|timeout|no-response|adapter-unavailable|startup-failed|not-active|active|not-tested)'
-results=$(adb logcat -d -s OrbitLiveCheck:I -v raw | grep -E "^ORBIT_ANDROID_(CONTROL ping=$marker page=$marker|PROFILE [123] (import=(missing|size|rejected|invalid)|ping=$marker tun=$marker tunPing=$marker page=$marker))$" || true)
-while IFS= read -r line; do
-  [[ -z "$line" ]] || printf '::notice title=Live Android::%s\n' "$line"
-done <<< "$results"
+status=0
 for i in 1 2 3; do
-  if ! grep -Eq "^ORBIT_ANDROID_PROFILE $i ping=ok-[0-9]+ms tun=active tunPing=ok page=ok$" <<< "$results"; then
+  # Isolate each core lifetime. A hung stop must not swallow the next profile.
+  adb shell am force-stop "$app"
+  adb logcat -c
+  test_status=0
+  timeout 100 adb shell am instrument -w -r -e class com.orbitvpn.client.LiveProfileTest \
+    -e orbit_profile "$i" -e orbit_socks_tun "${ORBIT_SOCKS_TUN:-0}" \
+    "$app.test/androidx.test.runner.AndroidJUnitRunner" >"$log" 2>&1 || test_status=$?
+  results=$(adb logcat -d -s OrbitLiveCheck:I -v raw | grep -E "^ORBIT_ANDROID_(CONTROL ping=$marker page=$marker|PROFILE $i (import=(missing|size|rejected|invalid)|ping=$marker tun=$marker tunPing=$marker page=$marker stopped=(true|false)))$" || true)
+  while IFS= read -r line; do
+    [[ -z "$line" ]] || printf '::notice title=Live Android::%s\n' "$line"
+  done <<< "$results"
+  if [[ "$test_status" == 124 ]]; then
+    printf '::warning::Android instrumentation timed out on profile %s.\n' "$i"
+  fi
+  if [[ "$test_status" != 0 ]] || ! grep -q 'OK (1 test)' "$log" ||
+     ! grep -Eq "^ORBIT_ANDROID_PROFILE $i ping=ok-[0-9]+ms tun=active tunPing=ok page=ok stopped=true$" <<< "$results"; then
     status=1
   fi
 done
-if ! grep -q 'OK (1 test)' "$log"; then
-  status=1
-fi
 exit "$status"
