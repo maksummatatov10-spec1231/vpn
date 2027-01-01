@@ -15,6 +15,7 @@ adb shell cmd appops set "$app" ACTIVATE_VPN allow
 adb shell input keyevent 82
 if [[ ${ORBIT_SOCKS_TUN:-0} == 1 ]]; then
   # Do not let a synthetic failure hide the results of the private profiles.
+  adb logcat -c
   timeout 60 adb shell am instrument -w -r \
     -e class 'com.orbitvpn.client.ProbeTest#androidVpnTunForwardsDnsAndAnAppRequestWithImportedDestinationSniffing' \
     -e orbit_socks_tun 1 "$app.test/androidx.test.runner.AndroidJUnitRunner" >"$log" 2>&1 || true
@@ -23,6 +24,9 @@ if [[ ${ORBIT_SOCKS_TUN:-0} == 1 ]]; then
   else
     echo '::warning::SOCKS TUN synthetic UDP DNS and HTTP check did not pass.'
   fi
+  adb logcat -d -s OrbitTunFixture:I -v raw | grep -E '^(dns=(ok|failed)|tcp=ok)$' | while IFS= read -r stage; do
+    printf '::notice title=SOCKS TUN fixture::%s\n' "$stage"
+  done || true
 fi
 adb shell run-as "$app" mkdir -p files >/dev/null
 for i in 1 2 3; do

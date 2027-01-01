@@ -6,6 +6,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.SystemClock
+import android.util.Log
 import android.os.ParcelFileDescriptor
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -201,11 +202,16 @@ class ProbeTest {
                 // TEST-NET avoids touching any remote endpoint. The reply must
                 // come back through the imported UDP DNS rule before TCP starts.
                 val resolver=AndroidCore.tunnelDns(config,true).single()
-                val resolved=lookupThroughTun(awaitVpnNetwork(resolver),host,resolver)
-                assertEquals(destination,resolved.hostAddress)
+                val lookup=runCatching {lookupThroughTun(awaitVpnNetwork(resolver),host,resolver)}
+                val resolved=lookup.getOrNull()
+                val dnsOk=resolved?.hostAddress==destination
+                Log.i("OrbitTunFixture",if(dnsOk) "dns=ok" else "dns=failed")
+                // Even if DNS didn't work, verify the separate TCP path with
+                // the same synthetic TEST-NET address. Never fall back outside VPN.
+                val testAddress=if(dnsOk && resolved!=null) resolved else InetAddress.getByName(destination)
                 val result=Socket().use { probe ->
                     probe.soTimeout=6000
-                    probe.connect(InetSocketAddress(resolved,80),5000)
+                    probe.connect(InetSocketAddress(testAddress,80),5000)
                     probe.getOutputStream().apply {
                         write("GET /probe HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n\r\n".toByteArray())
                         flush()
@@ -227,6 +233,9 @@ class ProbeTest {
                 }
                 assertEquals(host, received.get(10,TimeUnit.SECONDS))
                 assertTrue("Expected the local SOCKS relay response through Android TUN",result.contains("orbit-tun-ok"))
+                Log.i("OrbitTunFixture","tcp=ok")
+                lookup.getOrThrow()
+                assertTrue("Expected the local DNS response through Android TUN",dnsOk)
             } finally {
                 runCatching { OrbitVpnService.disconnect(context).get(10,TimeUnit.SECONDS) }
                 relay.close();executor.shutdownNow()
