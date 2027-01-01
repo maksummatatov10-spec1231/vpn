@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -150,6 +151,21 @@ func TestPrivateProfileConnectivity(t *testing.T) {
 				t.FailNow()
 			}
 			p := result.Profiles[0]
+			// Compare the original inbound behavior on the same runner and core.
+			// Only the local listen address and port are replaced. Unrelated
+			// original listeners and unsafe top-level fields are never loaded.
+			for _, proto := range []string{"socks", "http"} {
+				build := originalProfileListener(raw, p, proto)
+				if build == nil {
+					diagnosticResult(id, "original %s baseline: no safe matching inbound", proto)
+					continue
+				}
+				scheme := "http"
+				if proto == "socks" {
+					scheme = "socks5h"
+				}
+				checkPrivateCore(t, id, binary, "original "+proto+" inbound", scheme, true, build)
+			}
 			var count int
 			for _, raw := range array(p.Config["outbounds"]) {
 				o := object(raw)
@@ -177,7 +193,7 @@ func TestPrivateProfileConnectivity(t *testing.T) {
 				diagnosticResult(id, "no HTTPS response with profile routing enabled")
 				t.Fail()
 			}
-			if !checkPrivateHTTPS(t, id, binary, p, false, "first node only (Orbit ping)", true) && previous != "" {
+			if !checkPrivateHTTPS(t, id, binary, p, false, "first node only", true) && previous != "" {
 				checkPrivateHTTPS(t, id, previous, p, false, "first node with Xray 26.10.31", false)
 			}
 			node := 0
@@ -200,19 +216,61 @@ func TestPrivateProfileConnectivity(t *testing.T) {
 	}
 }
 
+// Reuse validated outbound and routing data, with exactly one inert local
+// listener derived from the original input. No imported ports or services run.
+func originalProfileListener(raw string, p Profile, proto string) func(int) obj {
+	var source obj
+	if json.Unmarshal([]byte(strings.TrimPrefix(strings.TrimSpace(raw), "\uFEFF")), &source) != nil {
+		return nil
+	}
+	for _, value := range array(source["inbounds"]) {
+		original := object(value)
+		if str(original["protocol"]) != proto || (proto != "http" && proto != "socks") {
+			continue
+		}
+		if !safeFields(original["sniffing"], 0) || !safeFields(original["settings"], 0) {
+			return nil
+		}
+		return func(port int) obj {
+			config := obj{}
+			for _, key := range []string{"outbounds", "dns", "routing", "observatory", "burstObservatory"} {
+				if value := p.Config[key]; value != nil {
+					config[key] = value
+				}
+			}
+			in := obj{"listen": "127.0.0.1", "port": port, "protocol": proto}
+			for _, key := range []string{"tag", "sniffing", "settings"} {
+				if value := original[key]; value != nil {
+					in[key] = value
+				}
+			}
+			config["inbounds"] = []any{in}
+			return config
+		}
+	}
+	return nil
+}
+
 func checkPrivateHTTPS(t *testing.T, id int, binary string, profile Profile, routing bool, label string, includeGet bool) bool {
+	t.Helper()
+	return checkPrivateCore(t, id, binary, label, "http", includeGet, func(port int) obj {
+		return configForMode(profile, port, routing, "proxy")
+	})
+}
+
+func checkPrivateCore(t *testing.T, id int, binary, label, scheme string, includeGet bool, build func(int) obj) bool {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	diagnostics := &liveCoreDiagnostics{categories: make(map[string]bool)}
 	defer diagnostics.report(id, label)
-	cmd, done, port, err := launchCoreWithDiagnostics(ctx, binary, profile, routing, "proxy", diagnostics)
+	cmd, done, port, err := launchCoreConfig(ctx, binary, "proxy", diagnostics, build)
 	if err != nil {
 		diagnosticResult(id, "%s: Xray startup failed", label)
 		return false
 	}
 	defer stopCore(cmd, done, "proxy")
-	proxy := &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(port))}
+	proxy := &url.URL{Scheme: scheme, Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(port))}
 	transport := &http.Transport{Proxy: http.ProxyURL(proxy), DisableKeepAlives: true, TLSHandshakeTimeout: 4 * time.Second}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -240,9 +298,9 @@ func checkPrivateHTTPS(t *testing.T, id int, binary string, profile Profile, rou
 				// httpSample also returns only a fixed category or status code.
 				switch {
 				case siteTLS.Load():
-					detail += "; after CONNECT, site TLS started"
+					detail += "; local tunnel established, site TLS started"
 				case dialed.Load():
-					detail += "; local socket reached, CONNECT not completed"
+					detail += "; local socket reached, proxy handshake not completed"
 				default:
 					detail += "; no local socket connection"
 				}

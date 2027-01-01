@@ -40,7 +40,7 @@ jobs:
             echo '::notice::Comparison core not available; continuing with the Orbit core only.'
           fi
           go test -c -o "$RUNNER_TEMP/orbit-profile-check" .
-      - name: Compare direct and proxied HTTPS and report only known core errors
+      - name: Compare original and Orbit listeners with live HTTPS
         shell: bash
         env:
           ORBIT_LIVE_CORE: ${{ runner.temp }}/orbit-diagnostic-core/xray

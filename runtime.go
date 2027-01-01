@@ -290,13 +290,19 @@ func launchCore(ctx context.Context, binary string, p Profile, routing bool, mod
 
 // The optional diagnostic sink must classify errors without publishing raw core logs.
 func launchCoreWithDiagnostics(ctx context.Context, binary string, p Profile, routing bool, mode string, diagnostics io.Writer) (*exec.Cmd, chan error, int, error) {
+	return launchCoreConfig(ctx, binary, mode, diagnostics, func(port int) obj {
+		return configForMode(p, port, routing, mode)
+	})
+}
+
+func launchCoreConfig(ctx context.Context, binary, mode string, diagnostics io.Writer, build func(int) obj) (*exec.Cmd, chan error, int, error) {
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, nil, 0, err
 	}
 	port := l.Addr().(*net.TCPAddr).Port
 	l.Close()
-	config := configForMode(p, port, routing, mode)
+	config := build(port)
 	if diagnostics != nil {
 		config["log"] = obj{"loglevel": "info", "access": "none"}
 	}
