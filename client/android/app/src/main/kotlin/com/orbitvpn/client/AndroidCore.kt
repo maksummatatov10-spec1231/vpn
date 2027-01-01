@@ -275,6 +275,41 @@ internal object AndroidCore {
             if(refs.any {it in aliases}) rule.put("inboundTag", JSONArray((refs.filterNot {it in aliases}+captureTag).distinct()))
         }
     }
+    // Android sends browser DNS packets to the addresses advertised by the VPN,
+    // not to the servers in Xray's JSON. Match the profile's unconditional IP
+    // resolvers when present; requests still pass through the profile's rules.
+    // A domain-specific resolver or a DoH URL is not an Android DNS address.
+    fun tunnelDns(config:JSONObject,routing:Boolean):List<InetAddress> {
+        val servers=if(routing) config.optJSONObject("dns")?.optJSONArray("servers") else null
+        fun numericAddress(value:String):InetAddress? {
+            if(':' in value) {
+                // The colon makes this an IPv6 literal; never resolve a hostname here.
+                if(!value.matches(Regex("[0-9a-fA-F:.]+"))) return null
+                return runCatching { InetAddress.getByName(value) }.getOrNull()
+            }
+            val bytes=value.split('.')
+            if(bytes.size!=4 || bytes.any { it.length !in 1..3 || it.any { c -> c !in '0'..'9' } || it.toInt()>255 }) return null
+            return InetAddress.getByAddress(bytes.map {it.toInt().toByte()}.toByteArray())
+        }
+        val configured=(0 until (servers?.length() ?: 0)).asSequence().mapNotNull { i ->
+            val raw=when(val server=servers?.opt(i)) {
+                is String -> server
+                is JSONObject -> {
+                    if((server.has("domains") && server.optJSONArray("domains")?.length()!=0) ||
+                        server.optBoolean("skipFallback") || server.optInt("port",53)!=53) return@mapNotNull null
+                    server.opt("address") as? String ?: return@mapNotNull null
+                }
+                else -> return@mapNotNull null
+            }
+            numericAddress(raw)?.takeUnless {
+                it.isAnyLocalAddress || it.isLoopbackAddress || it.isLinkLocalAddress || it.isMulticastAddress
+            }
+        }.distinct().take(4).toList()
+        return configured.ifEmpty {
+            listOf("1.1.1.1","2606:4700:4700::1111").mapNotNull(::numericAddress)
+        }
+    }
+
     // Snapshot before establishing the tunnel. DNS published by the VPN
     // itself is not usable to bootstrap its outbound server connection.
     fun bootstrapDns(context:Context):String? {

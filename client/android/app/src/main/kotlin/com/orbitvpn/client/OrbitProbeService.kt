@@ -21,7 +21,18 @@ class OrbitProbeService : Service() {
         private val main=Handler(Looper.getMainLooper())
         private val jobs=Executors.newSingleThreadExecutor()
 
-        internal fun request(context:Context, input:String, completed:(String?,String?)->Unit) {
+        internal fun binderPayload(request:JSONObject):String {
+            // Only a first-node probe may discard the rest of the profile.
+            // Routed probes need the same DNS, rules and fallback nodes as TUN.
+            if(request.optBoolean("profileRoute")) return request.toString()
+            val first=request.optJSONObject("config")?.optJSONArray("outbounds")?.optJSONObject(0)
+                ?: return request.toString() // The probe validates malformed requests.
+            return JSONObject(request.toString()).put("config",JSONObject()
+                .put("outbounds",org.json.JSONArray().put(first))).toString()
+        }
+
+        internal fun request(context:Context, request:JSONObject, completed:(String?,String?)->Unit) {
+            val input=binderPayload(request)
             val app=context.applicationContext
             var finished=false
             var bound=false
@@ -53,7 +64,7 @@ class OrbitProbeService : Service() {
                 override fun onNullBinding(name:ComponentName) {onServiceDisconnected(name)}
             }
             if(input.toByteArray(Charsets.UTF_8).size>192*1024) {
-                finish(null,"Первый исходящий профиль слишком велик для HTTPS-проверки");return
+                finish(null,"Конфигурация слишком велика для HTTPS-проверки");return
             }
             try {bound=app.bindService(Intent(app,OrbitProbeService::class.java),connection,Context.BIND_AUTO_CREATE)}
             catch (_: Exception) {finish(null,"Не удалось открыть модуль HTTPS-проверки");return}

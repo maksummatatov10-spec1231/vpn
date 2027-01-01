@@ -54,9 +54,7 @@ class MainActivity : FlutterActivity() {
                 try {
                     val request=JSONObject(text)
                     if(request.optString("method") in setOf("head","get")) {
-                        val first=request.getJSONObject("config").getJSONArray("outbounds").getJSONObject(0)
-                        request.put("config",JSONObject().put("outbounds",org.json.JSONArray().put(first)))
-                        OrbitProbeService.request(applicationContext,request.toString()) {answer,error->
+                        OrbitProbeService.request(applicationContext,request) {answer,error->
                             if(error==null) result.success(answer) else result.error("probe",error,null)
                         }
                     } else AndroidCore.jobs.execute {

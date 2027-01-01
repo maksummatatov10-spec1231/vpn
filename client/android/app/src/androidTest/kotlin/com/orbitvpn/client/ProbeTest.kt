@@ -17,6 +17,8 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.DataInputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -74,11 +76,11 @@ class ProbeTest {
                             .put("inboundTag",JSONArray().put("original")).put("balancerTag","pool"))))
                     val routed=request.put("config",balanced).put("profileRoute",true).put("method","head")
                     endpoint.enqueue(MockResponse().setResponseCode(204))
-                    val whole=AndroidCore.proxyProbe(context,routed,client)
+                    val whole=AndroidCore.proxyProbe(context,JSONObject(OrbitProbeService.binderPayload(routed)),client)
                     assertEquals("profile",whole.getString("scope"))
                     assertTrue(whole.toString(),whole.getJSONArray("samples").optLong(0)>0)
                     assertEquals("HEAD",endpoint.takeRequest(4,TimeUnit.SECONDS)?.method)
-                    val first=AndroidCore.proxyProbe(context,routed.put("profileRoute",false),client)
+                    val first=AndroidCore.proxyProbe(context,JSONObject(OrbitProbeService.binderPayload(routed.put("profileRoute",false))),client)
                     assertTrue(first.toString(),first.getJSONArray("samples").isNull(0))
                 } finally { relay.close();workers.shutdownNow() }
             }
@@ -122,7 +124,19 @@ class ProbeTest {
         assertTrue(runCatching {importText(cycle)}.isFailure)
     }
 
-    @Test fun androidVpnTunForwardsAnAppRequestWithImportedDestinationSniffing() {
+    @Test fun vpnAdvertisesOnlyUnconditionalLiteralProfileResolvers() {
+        val profile=JSONObject("""{"dns":{"servers":[
+          {"address":"192.0.2.1","domains":["example.test"]},
+          {"address":"192.0.2.2","skipFallback":true},
+          {"address":"192.0.2.3","port":5353},
+          "https://resolver.example.test/dns-query", "127.0.0.1", "0.0.0.0", "fe80::1",
+          "192.0.2.53", "192.0.2.53", {"address":"192.0.2.54"}
+        ]}}""")
+        assertEquals(listOf("192.0.2.53","192.0.2.54"),AndroidCore.tunnelDns(profile,true).map {it.hostAddress})
+        assertEquals(AndroidCore.tunnelDns(JSONObject(),true),AndroidCore.tunnelDns(profile,false))
+    }
+
+    @Test fun androidVpnTunForwardsDnsAndAnAppRequestWithImportedDestinationSniffing() {
         val shell=InstrumentationRegistry.getInstrumentation().uiAutomation
         fun command(cmd:String)=ParcelFileDescriptor.AutoCloseInputStream(shell.executeShellCommand(cmd))
             .bufferedReader().use {it.readText()}
@@ -132,6 +146,8 @@ class ProbeTest {
             relay.soTimeout=9000
             val executor=Executors.newSingleThreadExecutor()
             val host="orbit-tun.example.test"
+            val dnsAddress="192.0.2.53"
+            val destination="198.51.100.80"
             val received=executor.submit<String> {
                 relay.accept().use { socket ->
                     socket.soTimeout=5000
@@ -157,10 +173,13 @@ class ProbeTest {
             try {
                 val raw="""{
                   "inbounds":[{"protocol":"socks","tag":"old","port":9999,"sniffing":{"enabled":true,"routeOnly":false,"destOverride":["http"]}}],
-                  "outbounds":[{"protocol":"socks","tag":"relay","settings":{"address":"127.0.0.1","port":${relay.localPort}}}, {"protocol":"blackhole","tag":"deny"}],
+                  "dns":{"hosts":{"$host":"$destination"},"servers":["$dnsAddress"],"queryStrategy":"UseIPv4"},
+                  "outbounds":[{"protocol":"socks","tag":"relay","settings":{"address":"127.0.0.1","port":${relay.localPort}}},
+                    {"protocol":"blackhole","tag":"deny"},{"protocol":"dns","tag":"fixture-dns"}],
                   "routing":{"rules":[
+                    {"inboundTag":["old"],"network":"tcp,udp","port":"53","ip":["$dnsAddress/32"],"outboundTag":"fixture-dns","type":"field"},
                     {"domain":["full:$host"],"outboundTag":"relay","type":"field"},
-                    {"ip":["198.51.100.80/32"],"outboundTag":"relay","type":"field"},
+                    {"ip":["$destination/32"],"outboundTag":"relay","type":"field"},
                     {"network":"tcp,udp","outboundTag":"deny","type":"field"}
                   ]}
                 }"""
@@ -174,10 +193,13 @@ class ProbeTest {
                 assertEquals("http",runtime.getJSONArray("inbounds").getJSONObject(0).getJSONObject("sniffing").getJSONArray("destOverride").getString(0))
                 OrbitVpnService.connectForTunTest(context,JSONObject().put("id","test-tun").put("config",config)).get(15,TimeUnit.SECONDS)
                 // The debug seam includes the instrumentation UID in the VPN.
-                // TEST-NET avoids touching any remote endpoint.
+                // TEST-NET avoids touching any remote endpoint. The reply must
+                // come back through the imported UDP DNS rule before TCP starts.
+                val resolved=lookupThroughTun(host,AndroidCore.tunnelDns(config,true).single())
+                assertEquals(destination,resolved.hostAddress)
                 val result=Socket().use { probe ->
                     probe.soTimeout=6000
-                    probe.connect(InetSocketAddress("198.51.100.80",80),5000)
+                    probe.connect(InetSocketAddress(resolved,80),5000)
                     probe.getOutputStream().apply {
                         write("GET /probe HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n\r\n".toByteArray())
                         flush()
@@ -210,10 +232,29 @@ class ProbeTest {
         val done=CountDownLatch(1)
         var error:String?=null
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            OrbitProbeService.request(context,"""{"method":"head","url":"http://127.0.0.1"}""") { _, why -> error=why;done.countDown() }
+            OrbitProbeService.request(context,JSONObject("""{"method":"head","url":"http://127.0.0.1"}""")) { _, why -> error=why;done.countDown() }
         }
         assertTrue(done.await(12,TimeUnit.SECONDS))
         assertTrue(error,error?.startsWith("Нужен HTTPS URL")==true)
+    }
+
+    private fun lookupThroughTun(host:String, resolver:InetAddress):InetAddress {
+        val header=byteArrayOf(0x4f,0x52,1,0,0,1,0,0,0,0,0,0)
+        val qname=host.split('.').flatMap { label -> listOf(label.length.toByte())+label.toByteArray().toList() }.toByteArray()
+        val query=header+qname+byteArrayOf(0,0,1,0,1) // A, IN
+        return DatagramSocket().use { socket ->
+            socket.soTimeout=5000
+            socket.connect(resolver,53)
+            socket.send(DatagramPacket(query,query.size,resolver,53))
+            val packet=DatagramPacket(ByteArray(512),512)
+            socket.receive(packet)
+            assertTrue(packet.length>=query.size+16)
+            val response=packet.data.copyOf(packet.length)
+            assertArrayEquals(header.copyOf(2),response.copyOf(2))
+            assertEquals(0x80,response[2].toInt() and 0x80)
+            assertEquals(1,response[7].toInt())
+            InetAddress.getByAddress(response.takeLast(4).toByteArray())
+        }
     }
 
     // Synthetic SOCKS fixture exclusively forwards to the local test origin.
